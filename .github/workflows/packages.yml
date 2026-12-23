@@ -1,21 +1,38 @@
-name: 构建桌面安装包
+name: 构建安装包与创建发行草稿
 
 on:
   push:
     tags:
-      - 'v*'
-  workflow_dispatch:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
 
 permissions:
   contents: read
 
 jobs:
+  version:
+    name: 核对版本标签
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: 标签须与项目版本一致
+        run: |
+          version=$(node -p "require('./package.json').version")
+          test "$GITHUB_REF_NAME" = "v$version"
+
+  checks:
+    needs: version
+    uses: ./.github/workflows/checks.yml
+
   package:
+    needs: version
     name: 安装包（${{ matrix.os }}）
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       PYTHONUTF8: '1'
+      RUST_MIN_STACK: '16777216'
+      CARGO_INCREMENTAL: '0'
     strategy:
       fail-fast: false
       matrix:
@@ -90,6 +107,19 @@ jobs:
           if ($packages.Count -ne 1) { throw "需要一个安装包 $bundlePath" }
           uv run --no-project --isolated --python 3.13.15 python scripts/verify-package.py $packages[0].FullName --record --external-clients
           if ($LASTEXITCODE -ne 0) { throw "安装包验证失败 $($packages[0].Name)" }
+      - name: 安装、比对文件并卸载
+        shell: pwsh
+        run: |
+          $package = Get-Item 'target/release/bundle/nsis/*.exe'
+          $digest = (Get-Content -LiteralPath ($package.FullName + '.sha256')).Split(' ')[0]
+          $app = Join-Path $env:RUNNER_TEMP 'DBSpoke'
+          if (Test-Path -LiteralPath $app) { throw '测试安装目录已存在' }
+          $setup = Start-Process -FilePath $package.FullName -ArgumentList '/S','/NS',"/D=$app" -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode) { throw "安装失败 $($setup.ExitCode)" }
+          uv run --no-project --isolated --python 3.13.15 python scripts/verify-package.py $package.FullName --installed-dir $app --package-sha256 $digest
+          if ($LASTEXITCODE) { throw '安装目录与候选包不符' }
+          $remove = Start-Process -FilePath (Join-Path $app 'uninstall.exe') -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+          if ($remove.ExitCode -or (Test-Path -LiteralPath (Join-Path $app 'dbspoke.exe'))) { throw '卸载失败' }
       - uses: actions/upload-artifact@v4
         with:
           name: dbspoke-${{ matrix.os }}
@@ -121,3 +151,41 @@ jobs:
           name: packages-verified
           path: target/packages.json
           if-no-files-found: error
+
+  draft:
+    name: 创建 GitHub Release 草稿
+    needs: [checks, verify-set]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dbspoke-windows-2025
+          path: package
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-verified
+      - name: 核对附件并创建草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          file="DBSpoke_${version}_x64-setup.exe"
+          sha=$(jq -er --arg file "$file" '.packages[] | select(.file == $file) | .sha256' packages.json)
+          cd package/target/release/bundle/nsis
+          printf '%s  %s\n' "$sha" "$file" | sha256sum --check -
+          sha256sum --check "$file.sha256"
+          cat > notes.md <<EOF
+          适用于 Windows x64，需要 Microsoft Edge WebView2。安装包未进行代码签名。
+
+          支持连接分组、SQL 编辑与查询、表格编辑、CSV 导出和本机 MCP 接入。Agent 写入默认关闭，仅支持 SQLite 普通表的单行新增、更新和删除。
+
+          [更新日志](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/CHANGELOG.md) · [数据源兼容性](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/v1.0/data-sources.md)
+
+          **SHA-256**  $sha
+          EOF
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "DBSpoke $version" \
+            --notes-file notes.md "$file" "$file.sha256" "$file.build.json"

@@ -1,10 +1,7 @@
 name: 工作区检查
 
 on:
-  push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -16,6 +13,9 @@ jobs:
     timeout-minutes: 90
     env:
       PYTHONUTF8: '1'
+      RUST_MIN_STACK: '16777216'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
     strategy:
       fail-fast: false
       matrix:

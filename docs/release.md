@@ -28,7 +28,7 @@ python -X utf8 -B scripts/package_set.py --check-source
 
 ## 构建与核对
 
-1. 从 GitHub Actions 手动运行「构建桌面安装包」，选择目标修订。工作流生成 NSIS 安装包、依赖许可、构建记录和 SHA-256，只上传工作流产物。
+1. 在已确认的提交上手动创建并推送版本标签，例如 `git tag -a v1.0.0 -m "DBSpoke 1.0.0"` 和 `git push origin refs/tags/v1.0.0`。仅新建的 `v主版本.次版本.修订号` 标签触发流程，标签须与项目版本一致。普通提交和拉取请求不运行 Actions。
 2. 检查 `dbspoke-windows-2025` 和 `packages-verified` 两份产物。将前者解压到独立的 `target/downloads` 目录。该目录应只含本次候选的一套安装包及配套记录。
 3. 在同一提交的干净检出运行下列命令。将输出同 `packages-verified` 中的 `packages.json` 比较，核对文件名、架构、版本、提交、构建输入、客户端和摘要。
 
@@ -37,6 +37,8 @@ python -X utf8 -B scripts/package_set.py target/downloads
 ```
 
 ## 实装验收
+
+工作区检查、打包、静默安装比对、卸载及校验通过后，工作流创建 GitHub Release 草稿。以下验收使用草稿附件，核对通过后由维护者手动公开发布。工作流不会自动公开发行版。
 
 - [ ] 在 Windows x64 安装、启动、重开、卸载。记录系统、WebView2 版本与安装路径。核对连接、历史、授权和凭据引用，检查未知格式被拒绝且原文件保留，登记卸载后状态。
 - [ ] 在独立测试环境中分别使用网络库与本地库验证连接、重连、浏览、查询、编辑和 CSV 导出。覆盖 MySQL 留空数据库与指定数据库两条路径。
