@@ -28,7 +28,7 @@ python -X utf8 -B scripts/package_set.py --check-source
 
 ## 构建与核对
 
-1. 在已确认的提交上手动创建并推送版本标签，例如 `git tag -a v1.0.0 -m "DBSpoke 1.0.0"` 和 `git push origin refs/tags/v1.0.0`。仅新建的 `v主版本.次版本.修订号` 标签触发流程，标签须与项目版本一致。普通提交和拉取请求不运行 Actions。
+1. 在已确认的提交上手动创建并推送版本标签，例如 `git tag -a v1.0.1 -m "DBSpoke 1.0.1"` 和 `git push origin refs/tags/v1.0.1`。仅新建的 `v主版本.次版本.修订号` 标签触发流程，标签须与项目版本一致。普通提交和拉取请求不运行 Actions。
 2. 检查 `dbspoke-windows-2025` 和 `packages-verified` 两份产物。将前者解压到独立的 `target/downloads` 目录。该目录应只含本次候选的一套安装包及配套记录。
 3. 在同一提交的干净检出运行下列命令。将输出同 `packages-verified` 中的 `packages.json` 比较，核对文件名、架构、版本、提交、构建输入、客户端和摘要。
 
@@ -50,7 +50,7 @@ python -X utf8 -B scripts/package_set.py target/downloads
 按实际版本提供 `DBSpoke_<版本>_x64-setup.exe`、同名追加 `.sha256` 与 `.build.json` 的文件。发布说明写明系统要求、主要变化、版本限制与签名状态。下载后可在文件所在目录核对摘要。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\DBSpoke_1.0.0_x64-setup.exe
+Get-FileHash -Algorithm SHA256 -LiteralPath .\DBSpoke_1.0.1_x64-setup.exe
 ```
 
 摘要不一致时停止安装。若包内容发生变化，重新生成记录并复验最终分发文件。
