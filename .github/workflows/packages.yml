@@ -97,6 +97,8 @@ jobs:
           "DBSPOKE_TEST_MCPDO=$inspector" >> $env:GITHUB_ENV
       - name: 核对包内资源、许可和 MCP 双客户端权限并生成校验值
         env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
           RUSTUP_TOOLCHAIN: '1.100.1'
           DBSPOKE_BUNDLE: ${{ matrix.bundle }}
           DBSPOKE_EXTENSION: ${{ matrix.extension }}

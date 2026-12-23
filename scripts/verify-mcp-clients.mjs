@@ -1,13 +1,14 @@
 // 由 external_sqlite_clients 在临时工作区启动。标准输出只传递测试阶段，不打印配置或响应。
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const input = createInterface({input:process.stdin})[Symbol.asyncIterator]();
 const [codexPath, inspectorPath] = process.argv.slice(2);
-const dir = process.cwd();
+// Windows 临时目录可能使用 8.3 短路径，Codex 返回规范化后的完整路径。
+const dir = realpathSync.native(process.cwd());
 const home = join(dir, 'home');
 const project = join(dir, 'project');
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
@@ -65,7 +66,8 @@ function connectCodex(command, args, variables, server, endpoint) {
     const {result} = await request('thread/start',{cwd:project, ephemeral:true});
     const threadId = result.thread.id;
     const skills = await request('skills/list',{cwds:[project],forceReload:true});
-    assert.ok(skills.result.data.flatMap(x=>x.skills).some(x => x.name === 'dbspoke-read' && x.path.toLowerCase() === skillPath.toLowerCase()));
+    assert.ok(skills.result.data.flatMap(x=>x.skills).some(x =>
+      x.name === 'dbspoke-read' && realpathSync.native(x.path) === realpathSync.native(skillPath)));
     const status = await request('mcpServerStatus/list',{threadId,serverName:server,detail:'toolsAndAuthOnly'});
     assert.deepEqual(Object.keys(status.result.data.find(s => s.name === server).tools).sort(), names);
     return async (tool, args, deny = false) => {
