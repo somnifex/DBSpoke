@@ -1,0 +1,203 @@
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ArrowUpRight, Bot, CodeXml, Database, Info, Monitor, PanelsTopLeft, RotateCcw, Search, ShieldCheck, X } from 'lucide-react';
+import { getVersion } from '@tauri-apps/api/app';
+import { desktop, type Preferences } from './api';
+import { defaults, type usePreferences } from './preferences';
+import { confirmAction } from './confirmAction';
+import { SearchInput } from './SearchInput';
+import type { AgentDraft } from './AgentSettings';
+
+const pages = {
+  general: ['常规', PanelsTopLeft], appearance: ['外观', Monitor], connections: ['连接', Database],
+  editor: ['编辑器与结果', CodeXml], agent: ['MCP 与 AI', Bot], privacy: ['隐私与存储', ShieldCheck], about: ['关于', Info],
+} as const;
+export type SettingsPage = keyof typeof pages;
+type Key = Exclude<keyof Preferences, 'recent' | 'labels' | 'grantTemplates'>;
+type Setting = { page: SettingsPage; key: Key; title: string; detail: string; options?: [string | number, string][] };
+const entries: Setting[] = [
+  { page: 'general', key: 'rememberRecent', title: '记住最近打开的连接', detail: '在首页显示最近 5 个连接。关闭后清除这份列表。' },
+  { page: 'general', key: 'sidebarOpen', title: '显示连接与对象侧栏', detail: '自动记住工作台的布局。' },
+  { page: 'general', key: 'sidebarWidth', title: '侧栏宽度', detail: '窄窗口会自动限制宽度。', options: [] },
+  { page: 'appearance', key: 'theme', title: '外观主题', detail: '切换主题时保留当前编辑内容与选区。', options: [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']] },
+  { page: 'appearance', key: 'uiFontSize', title: '界面字号', detail: '同时调整工作台与表格文字，编辑器字号单独设置。', options: [13,14,15,16].map(n => [n, `${n} px`]) },
+  { page: 'appearance', key: 'density', title: '数据行密度', detail: '调整结果和表格的行高。', options: [['compact', '紧凑 · 28 px'], ['comfortable', '舒适 · 32 px']] },
+  { page: 'appearance', key: 'reduceMotion', title: '减少动态效果', detail: '系统已开启减少动态效果时始终生效。' },
+  { page: 'connections', key: 'readOnlyDefault', title: '新连接默认只读', detail: '预选只读保护，可在新建连接时调整。已有连接保持原设置。' },
+  { page: 'editor', key: 'fontSize', title: '编辑器字号', detail: '使用系统等宽字体。', options: Array.from({ length: 11 }, (_, i) => [12 + i, `${12 + i} px`]) },
+  { page: 'editor', key: 'tabSize', title: '制表符宽度', detail: '控制制表符占用的字符数。', options: [2, 4, 8].map(n => [n, `${n} 字符`]) },
+  { page: 'editor', key: 'wrapLines', title: '自动换行', detail: '长语句在编辑区域内折行显示。' },
+  { page: 'editor', key: 'resultsSize', title: '结果区高度', detail: '也可以拖动编辑器下方的分隔条。', options: [] },
+];
+
+type Model = ReturnType<typeof usePreferences>;
+export function SettingsFeedback({ model, onReload }: { model: Model; onReload?: () => void }) {
+  if (!model.error) return null;
+  return <div role="alert" className="settings-error"><span>{model.error}</span>
+    <button type="button" disabled={model.saving} onClick={() => void model.retry()}>{model.ready ? '重试保存' : '重试读取'}</button>
+    {model.ready && <button type="button" disabled={model.saving} onClick={async () => {
+      if (await confirmAction('重新加载设置', '放弃未保存的偏好和模板，读取本机最新设置？' + (onReload ? '当前授权草稿会保留。' : ''), '重新加载')) {
+        onReload?.();
+        void model.reload();
+      }
+    }}>重新加载</button>}
+  </div>;
+}
+
+function Diagnostics({ version, model }: {version:string; model:Model}) {
+  const [feedback, setFeedback] = useState('');
+  const report = useRef<HTMLPreElement>(null);
+  const ua = navigator.userAgent;
+  const platform = /Windows/.test(ua) ? 'Windows' : /Macintosh/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : '未知平台';
+  const runtime = /(?:Edg|Chrome|AppleWebKit)\/[\d.]+/g;
+  const summary = [`DBSpoke ${version || (desktop ? '读取中' : '预览')}`, `${platform} · ${ua.match(runtime)?.at(-1) ?? '未知内核'}`,
+    `内容区 ${innerWidth} × ${innerHeight} · 像素比 ${devicePixelRatio}`, `首版工作区 · 设置${model.error ? '读写异常' : model.saving ? '保存中' : model.ready ? '已就绪' : '读取中'}`].join('\n');
+  return <section className="diagnostics">
+    <div className="preference"><div>本机诊断</div>
+      <button className="bordered" onClick={async () => {
+        try { await navigator.clipboard.writeText(summary); setFeedback('已复制'); }
+        catch {
+          if (report.current) window.getSelection()?.selectAllChildren(report.current);
+          setFeedback('请使用系统复制快捷键');
+        }
+      }}>复制诊断信息</button>
+    </div>
+    <pre ref={report} className="runtime-info" tabIndex={0}>{summary}</pre><span role="status">{feedback}</span>
+  </section>;
+}
+
+function HistoryEntry({ revision }: { revision: number }) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [historyModule, setHistoryModule] = useState<typeof import('./HistoryDialog')>();
+  const [status, setStatus] = useState<'closed' | 'loading' | 'open' | 'failed'>('closed');
+  const HistoryDialog = historyModule?.HistoryDialog;
+  useEffect(() => {
+    if (HistoryDialog && status === 'closed') trigger.current?.focus();
+  }, [HistoryDialog, status]);
+  async function open() {
+    if (status === 'loading') return;
+    if (!HistoryDialog) {
+      setStatus('loading');
+      try { setHistoryModule(await import('./HistoryDialog')); }
+      catch { setStatus('failed'); return; }
+    }
+    setStatus('open');
+  }
+  return <div className="preference">
+    <div>查询历史
+      {status === 'failed' && <small className="error" role="alert">无法加载查询历史，请重试。</small>}
+    </div>
+    <button ref={trigger} data-settings-entry="history" className="bordered" disabled={!desktop}
+      aria-disabled={status === 'loading'} onClick={open}>
+      {status === 'loading' ? '正在打开…' : status === 'failed' ? '重试打开' : '管理历史'} <ArrowUpRight size={14}/>
+    </button>
+    {status === 'open' && HistoryDialog && createPortal(
+      <HistoryDialog revision={revision} close={() => setStatus('closed')}/>,
+      trigger.current?.closest('.workbench') ?? document.body)}
+  </div>;
+}
+
+export function Settings({ initial, logo, model, close, historyRevision, goToConnection }: {
+  initial: SettingsPage; logo: string; model: Model; close: () => void; historyRevision: number;
+  goToConnection: (connection?: string, client?: string) => Promise<void>;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [page, setPage] = useState(initial);
+  const [text, setText] = useState('');
+  const [modified, setModified] = useState(false);
+  const [version, setVersion] = useState('');
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [draft, setDraft] = useState<AgentDraft>({ name: '', expires: '' });
+  const pending = [
+    draft.newGroupName?.trim() && '新分组名称', draft.rename && draft.rename.name.trim() !== draft.rename.original && '分组名称',
+    draft.name && '密钥名称', draft.expires && '密钥有效期',
+    draft.port !== undefined && '本机端口', draft.terms !== undefined && '附加敏感词',
+  ].filter(Boolean).join('、');
+  const [agentModule, setAgentModule] = useState<typeof import('./AgentSettings')>();
+  const [failed, setFailed] = useState(false);
+  const AgentSettings = agentModule?.AgentSettings;
+  async function discardDraft() {
+    return !pending || await confirmAction('放弃 MCP 草稿', `尚未应用的${pending}将被清除。`, '放弃草稿');
+  }
+  async function dismiss() {
+    if (agentBusy || !await discardDraft()) return;
+    dialog.current?.close();
+    close();
+  }
+  const { value, update } = model;
+  useEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    if (desktop) void getVersion().then(setVersion).catch(() => setVersion('版本读取失败'));
+    return () => node.close();
+  }, []);
+  const search = text.trim().toLowerCase();
+  const changed = (entry: Setting) => value[entry.key] !== defaults[entry.key];
+  const terms = search.split(/\s+/);
+  const matches = (s: string) => terms.every(term => s.toLowerCase().includes(term));
+  const changedCount = entries.filter(changed).length;
+  const visible = entries.filter(item => (!modified || changed(item)) && (search
+    ? matches([pages[item.page][0], item.title, item.detail, item.options?.flat().join(' ')].join(' ')) : modified || item.page === page));
+  function show(section: SettingsPage, keywords: string) {
+    return !modified && (search ? matches(pages[section][0] + keywords) : page === section);
+  }
+  const agent = show('agent', '客户端 密钥 接入接口 地址 全局默认权限 授权 分组 写入 确认 禁止 只读 调用记录 端口 检测 服务 权限变更 敏感词 跟随全局 Agent HTTP stdio');
+  useEffect(() => {
+    if (desktop && agent && !AgentSettings && !failed) void import('./AgentSettings').then(setAgentModule).catch(() => setFailed(true));
+  }, [agent, AgentSettings, failed]);
+  const privacy = show('privacy', '查询历史 保留 清空 记录');
+  const about = show('about', '诊断 版本 许可');
+  const filtered = Boolean(search || modified);
+  function clearFilters() {
+    setText('');
+    setModified(false);
+    dialog.current?.querySelector<HTMLInputElement>('header input[type=search]')?.focus();
+  }
+  useEffect(() => { dialog.current?.querySelector('article')?.scrollTo(0,0); }, [search, modified]);
+  return <dialog className="settings" aria-labelledby="settings-heading" ref={dialog} onCancel={e => { e.preventDefault(); if (e.target === e.currentTarget) void dismiss(); }}>
+    <header className="dialog-header"><h2 id="settings-heading">设置</h2>
+      <label className="filter-box"><Search size={15}/><SearchInput disabled={agentBusy} autoFocus aria-label="搜索设置" placeholder="搜索设置" value={text} onValueChange={setText}/></label>
+      <label className="check"><input disabled={agentBusy} type="checkbox" checked={modified} onChange={e => setModified(e.target.checked)}/>仅已修改<span className="changed-count" aria-hidden="true">{changedCount}</span></label>
+      <button className="icon" disabled={agentBusy} aria-label="关闭设置" onClick={dismiss}><X size={16}/></button>
+    </header>
+    <div className="settings-layout">
+      <nav aria-label="设置分类">{(Object.keys(pages) as SettingsPage[]).map(key => {
+        const [label, Icon] = pages[key];
+        return <button key={key} disabled={agentBusy} aria-current={page === key && !search && !modified ? 'page' : undefined} onClick={() => {setPage(key);setText('');setModified(false);}}><Icon size={16}/>{label}</button>;
+      })}</nav>
+      <article key={page}>
+        <h2>{search ? '搜索结果' : modified ? '已修改的设置' : pages[page][0]}</h2>
+        <fieldset disabled={!model.ready}>
+          {visible.map(({key, title, options, page: category}) => <div className="preference" key={key}>
+            <label htmlFor={'pref-'+key}>{filtered && <span className="preference-category">{pages[category][0]}</span>}{title}
+              {key === 'rememberRecent' && value.rememberRecent && <small id="recent-warning">关闭后清除最近连接列表</small>}
+            </label>
+            {key === 'sidebarWidth' || key === 'resultsSize' ? <div className="range-option">
+              <input type="range" aria-label={title} id={'pref-'+key} aria-valuetext={value[key] + (key === 'sidebarWidth' ? ' px' : '%')} min={key === 'sidebarWidth' ? 172 : 25} max={key === 'sidebarWidth' ? 420 : 70} value={value[key]} onChange={e => update({[key]: Number(e.target.value)})}/>
+              <output>{value[key]}{key === 'sidebarWidth' ? ' px' : '%'}</output></div>
+              : options ? <select aria-label={title} id={'pref-'+key} value={String(value[key])} onChange={e => update({[key]: typeof value[key] === 'number' ? Number(e.target.value) : e.target.value})}>
+                {options.map(([option, name]) => <option key={option} value={option}>{name}</option>)}</select>
+              : <input id={'pref-'+key} aria-label={title} aria-describedby={key === 'rememberRecent' && value.rememberRecent ? 'recent-warning' : undefined} type="checkbox" checked={!!value[key]} onChange={e => update({[key]: e.target.checked})}/>}
+            <button className="icon" title="恢复默认值" aria-label={'恢复默认值 '+title} disabled={value[key] === defaults[key]} onClick={() => {
+              dialog.current?.querySelector<HTMLElement>(modified ? 'header input[type=checkbox]' : '#pref-' + key)?.focus();
+              update({[key]: defaults[key]});
+            }}><RotateCcw size={14}/></button>
+          </div>)}
+        </fieldset>
+        {agent && (!desktop ? <p>请在桌面应用中设置本机 MCP。</p> : AgentSettings ? <AgentSettings lock={setAgentBusy} draft={draft} edit={patch => setDraft(previous => ({...previous, ...patch}))}
+          goToConnection={async (connection, client) => { if (await discardDraft()) await goToConnection(connection, client); }}/> : failed
+          ? <p role="alert" className="error">无法加载 MCP 设置。<button onClick={() => setFailed(false)}>重新加载</button></p>
+          : <p role="status">正在加载 MCP 设置…</p>)}
+        {privacy && <HistoryEntry revision={historyRevision}/>}
+        {about && <><div className="preference"><img width={62} height={62} src={logo} alt=""/><div>DBSpoke {version}<small>MITNC-1.0 · 保留品牌和商标权</small></div></div><Diagnostics version={version} model={model}/></>}
+        {!visible.length && !agent && !privacy && !about && <div className="settings-empty"><span role="status">{modified ? '没有符合条件的已修改设置' : '没有找到相关设置'}</span><button onClick={clearFilters}>清除筛选</button></div>}
+        {!filtered && visible.some(changed) && <button className="reset-page" disabled={!model.ready} onClick={() => {
+          dialog.current?.querySelector<HTMLElement>('#pref-' + visible[0].key)?.focus();
+          update(Object.fromEntries(visible.map(({ key }) => [key,defaults[key]])));
+        }}><RotateCcw size={14}/>恢复本页默认设置</button>}
+      </article>
+    </div>
+    <SettingsFeedback model={model}/>
+    <footer className="dialog-footer"><span role="status">{model.error ? '更改尚未保存' : !desktop ? '预览模式' : !model.ready ? '正在读取…' : model.saving ? '正在保存…' : pending ? `MCP 待处理 · ${pending}` : agent ? '' : '已保存'}</span><span className="spacer"/><button disabled={agentBusy} className="primary" onClick={dismiss}>完成</button></footer>
+  </dialog>;
+}

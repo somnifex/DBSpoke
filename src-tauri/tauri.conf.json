@@ -1,0 +1,34 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "DBSpoke",
+  "version": "1.0.0",
+  "identifier": "com.dbspoke.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      { "label": "main", "create": false, "title": "DBSpoke", "width": 1280, "height": 820, "minWidth": 740, "minHeight": 480 }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; worker-src 'self' blob:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "category": "DeveloperTool",
+    "homepage": "https://github.com/somnifex/DBSpoke",
+    "license": "LicenseRef-MITNC-1.0",
+    "shortDescription": "多数据源桌面数据库客户端",
+    "longDescription": "使用 DBSpoke 管理连接、浏览数据库对象、执行 SQL、编辑数据和导出结果。通过本机 MCP，可按连接、对象和字段授予外部 AI 客户端读取权限。Agent 写入默认关闭，可单独授权 SQLite 普通表的单行新增、更新和删除。",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico", "icons/icon.icns"],
+    "resources": {
+      "../skills/dbspoke-read/SKILL.md": "skills/dbspoke-read/SKILL.md",
+      "../LICENSE": "licenses/LICENSE",
+      "../NOTICE": "licenses/NOTICE"
+    }
+  }
+}

@@ -1,0 +1,100 @@
+/* 选源和连接参数 */
+.profile-dialog .dialog-header { padding-inline: 22px; gap: 12px; }
+.profile-dialog .dialog-header h2 { flex: 1; }
+.profile-dialog .dialog-fields { scroll-padding-block: 8px; overflow-anchor: none; scrollbar-gutter: stable; }
+.secret-field { display: grid; gap: 4px; min-width: 0; flex: 1; }
+.secret-input { position: relative; min-width: 0; }
+.profile-dialog .secret-input input:not([type=checkbox], [type=radio]) { padding-right: 36px; }
+.secret-input input::-ms-reveal { display: none; }
+.secret-input .icon { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; }
+.profile-dialog .source-chooser { position: sticky; top: 0; z-index: 1; box-shadow: 0 -10px 0 8px var(--canvas); }
+.profile-dialog .source-chooser input[type=search] { padding: 0; min-height: 34px; }
+.profile-dialog[data-choosing=true] .dialog-fields { scroll-padding-top: 46px; }
+.profile-dialog details { padding-inline: 0; background: transparent; }
+.profile-dialog summary { cursor: pointer; color: var(--muted); }
+.profile-dialog details[open] summary { color: var(--ink); }
+.profile-dialog details .field-row button { border-color: var(--control); }
+.source-groups section h3 { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
+.source-groups section h3::after { content: ''; flex: 1; border-top: 1px solid var(--rule); }
+.source-groups section > div { gap: 2px 12px; }
+.source-groups section button {
+  justify-content: space-between; gap: 4px; min-height: 35px; padding: 6px 8px;
+  background: transparent; border-color: transparent;
+}
+.source-groups section button svg { color: var(--muted); visibility: hidden; }
+.source-groups section button:is(:hover,:focus-visible) svg { visibility: visible; }
+.source-groups section button:is(:hover,:focus-visible) { border-color: transparent; background: var(--hover); }
+.source-groups [role=status], .settings-empty { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+.source-groups [role=status] button, .settings-empty button { color: var(--ink); border-color: var(--control); }
+.connection-login { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 12px; }
+.connection-login .secret-field:only-child { grid-column: 1 / -1; }
+@media (max-height: 560px) {
+  .profile-dialog[data-choosing=false] .dialog-fields { gap: 9px; padding-block: 12px; }
+  .profile-dialog[data-choosing=false] .dialog-fields > label[for=database-path] { margin-bottom: -5px; }
+}
+.profile-dialog .change-title strong { overflow-wrap: anywhere; }
+.profile-dialog .field-row, .profile-dialog .connection-meta { gap: 12px; }
+.profile-dialog .field-row.chroma-target label { flex: 1; }
+.profile-dialog :is(.dialog-fields, .connection-actions) .check { cursor: pointer; }
+.profile-dialog .dialog-fields > label[for=database-path] { margin-bottom: -9px; }
+.profile-dialog .connection-actions { gap: 4px; padding-inline: 18px; }
+.profile-dialog .connection-actions button { padding-inline: 8px; }
+.profile-dialog .connection-actions .primary { min-width: 64px; }
+.profile-dialog .connection-feedback #profile-delete-message { color: var(--danger); }
+.profile-dialog .connection-feedback .error { background: var(--removed); }
+
+/* 设置 */
+.settings .check { cursor: pointer; min-height: 30px; }
+.settings .changed-count { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 2ch; text-align: center; }
+.settings .preference { min-height: 58px; padding-block: 12px; }
+.settings .preference > label { line-height: 1.5; cursor: pointer; }
+.settings .preference > label small { margin-top: 1px; }
+.settings .preference-category { color: var(--muted); font-size: .9em; font-weight: 400; margin-right: 12px; }
+.settings .preference select { width: 11em; max-width: 46%; font-variant-numeric: tabular-nums; }
+.settings .preference input[type=checkbox] { cursor: pointer; margin: 0; }
+.settings .range-option { gap: 10px; }
+.settings .range-option input { cursor: pointer; }
+.settings .range-option output { width: 4em; white-space: nowrap; }
+.settings .runtime-info { overflow-wrap: anywhere; font: max(12px, .9em)/1.75 var(--mono); }
+.settings .reset-page { color: var(--ink); font-size: max(12px, .9em); }
+.settings > .dialog-footer .primary { min-width: 68px; font-size: var(--ui-font,14px); }
+.settings-empty { padding-block: 12px; flex-wrap: wrap; }
+
+/* 查询历史 */
+.query-history[open] {
+  display: flex; flex-direction: column; width: min(840px, calc(100vw - 32px));
+  height: min(570px, calc(100dvh - 32px));
+}
+.history-tools { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 16px; }
+.history-tools .filter-box { flex: 0 1 320px; }
+.history-tools .check { display: flex; align-items: center; gap: 5px; cursor: pointer; white-space: nowrap; }
+.query-history .dialog-fields { flex: 1; min-height: 0; grid-template: minmax(0,1fr) / minmax(0,1fr); padding: 0 16px 14px; }
+.query-history .history-table { max-height: none; font-variant-numeric: tabular-nums; }
+.query-history .history-table :is(th,td):nth-last-child(-n+2) { text-align: right; }
+.query-history .history-table :is(th,td):last-child { border-right: 0; }
+.query-history .history-table [data-status=completed] { color: var(--success); }
+.query-history .history-table :is([data-status=failed],[data-status=unknown]) { color: var(--danger); }
+.query-history .history-table [data-status=cancelled] { color: var(--muted); }
+.query-history .dialog-fields > [role=status] { place-self: center; color: var(--muted); }
+.query-history > .error { padding: 6px 16px; margin-bottom: 8px; background: var(--removed); }
+.query-history .error { max-height: 18vh; overflow: auto; overflow-wrap: anywhere; }
+.query-history .dialog-footer { font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+
+/* 消息详情 */
+.message-detail header { gap: 3px; flex-wrap: wrap; }
+.message-detail .message-index { margin-left: 4px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.message-detail header button[title]:not(.icon) { padding-inline: 6px; }
+.message-detail .view-switch { margin-block: 6px; }
+.message-detail .view-switch button { min-height: 30px; }
+.message-detail pre:focus-visible { outline-offset: -2px; }
+.message-list { scroll-padding-top: var(--row-height,28px); }
+.message-attributes + .view-switch { flex-wrap: wrap; }
+
+@media (max-width: 700px) {
+  .source-groups section > div { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .settings > .dialog-header { padding-inline: 12px; gap: 8px; }
+  .settings .preference { gap: 6px; }
+  .profile-dialog .connection-actions { padding-inline: 10px; }
+  .query-history .dialog-footer { gap: 3px; }
+  .query-history .dialog-footer button { padding-inline: 5px; }
+}

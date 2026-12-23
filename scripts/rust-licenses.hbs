@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DBSpoke Rust 依赖许可证</title>
+  <style>
+    body { max-width: 72rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <h1>DBSpoke Rust 依赖许可证</h1>
+  <p>按安装包目标平台及 Cargo.lock 生成，包含传递依赖和构建依赖。</p>
+  <ul>
+    {{#each overview}}
+    <li><a href="#{{id}}">{{name}}</a>（{{count}}）</li>
+    {{/each}}
+  </ul>
+  {{#each licenses}}
+  <section{{#if first_of_kind}} id="{{id}}"{{/if}}>
+    <h2>{{name}}</h2>
+    {{#if (eq id "MPL-2.0")}}
+    <p>下方链接提供安装包所用版本的 MPL-2.0 源码归档。</p>
+    {{/if}}
+    <ul>
+      {{#each used_by}}
+      <li><a href="https://crates.io/crates/{{crate.name}}/{{crate.version}}">{{crate.name}} {{crate.version}}</a>{{#if (eq ../id "MPL-2.0")}} <a href="https://static.crates.io/crates/{{crate.name}}/{{crate.name}}-{{crate.version}}.crate">下载源码</a>{{/if}}</li>
+      {{/each}}
+    </ul>
+    <pre>{{text}}</pre>
+  </section>
+  {{/each}}
+</body>
+</html>

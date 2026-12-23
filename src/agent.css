@@ -1,0 +1,232 @@
+.mcp-settings, .agent-dialog, .audit-dialog, .agent-write-approval { font-variant-numeric: tabular-nums; }
+.mcp-settings .mcp-line { gap: 9px; padding: 6px 0 16px; }
+.mcp-settings .mcp-keys { gap: 7px; }
+.mcp-settings .mcp-title strong, .mcp-settings h3 { margin: 0; font-size: 1.04em; font-weight: 600; }
+.mcp-settings .mcp-title > svg { color: var(--muted); }
+.mcp-settings .mcp-title > code { overflow-wrap: anywhere; }
+.mcp-settings .mcp-line small, .mcp-settings .mcp-key-summary { color: var(--muted); font-size: max(12px, .94em); }
+.mcp-settings .mcp-back-http { justify-self: start; }
+.mcp-settings .mcp-keys select { flex: 1 1 11em; max-width: 100%; }
+.mcp-settings .mcp-keys .mcp-next select { flex: 2 1 175px; }
+.mcp-settings .mcp-keys .mcp-next { margin-top: 5px; justify-content: start; }
+.mcp-settings .mcp-keys .mcp-next button { margin-left: auto; }
+.mcp-settings .mcp-copy .field-row { gap: 8px; }
+.mcp-settings .mcp-copy input { min-width: 0; font-family: var(--mono); }
+.mcp-issued .dialog-fields > strong:not(:first-child) { margin-top: 6px; }
+.mcp-issued #key-visibility { display: flex; align-items: center; gap: 7px; color: var(--ink); font-size: inherit; }
+.mcp-issued #key-visibility svg { flex: none; }
+.mcp-settings summary, .agent-dialog summary { display: flex; align-items: center; gap: 6px; min-height: 32px; color: var(--ink); cursor: pointer; }
+.mcp-settings summary::-webkit-details-marker, .agent-dialog summary::-webkit-details-marker { display: none; }
+:is(.mcp-settings,.agent-dialog) summary > svg { flex: none; color: var(--muted); }
+:is(.mcp-settings,.agent-dialog) details[open] > summary > svg { transform: rotate(90deg); }
+.mcp-settings .mcp-more > summary { font-weight: 600; }
+.mcp-settings .mcp-management, .mcp-groups + .mcp-split { border-top: 1px solid var(--rule); padding-top: 16px; }
+.mcp-settings .mcp-management > label > :is(input,select) { width: min(250px,100%); }
+.mcp-settings .mcp-management .issue-key { justify-self: end; }
+.mcp-settings .access-choices:not(:has([aria-pressed])), .agent-dialog .grant-limits .access-choices { padding: 0; gap: 6px; background: transparent; }
+:is(.mcp-settings,.agent-dialog,.audit-dialog) .access-choices [aria-pressed=true] { box-shadow: none; border-color: var(--rule); }
+.mcp-more .access-choices > button:enabled:not(.danger), .grant-limits .access-choices > button { border-color: var(--rule); }
+.mcp-more :is(input,select) { min-width: 0; max-width: 100%; }
+.mcp-settings .mcp-groups h3 { margin-bottom: 8px; }
+.mcp-settings .mcp-switch { gap: 8px; font-weight: 550; }
+.mcp-group-row { display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: start; gap: 10px 12px; padding: 14px 0; border-top: 1px solid var(--rule); }
+.mcp-group-row > strong, .mcp-group-row > span { align-self: center; }
+.mcp-group-row > strong { overflow-wrap: anywhere; }
+.mcp-group-row > .mcp-remove-group { grid-column: -2 / -1; justify-self: end; color: var(--danger); }
+.mcp-group-row > span { color: var(--muted); font-size: 12px; }
+.mcp-group-policy, .mcp-group-rename { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.mcp-group-policy > small:first-child { flex: 1 0 100%; color: var(--muted); }
+.mcp-group-policy > small:first-child:has(+ button) { flex: 1 1 260px; min-width: 0; }
+.mcp-group-policy > small > span { display: block; color: var(--ink); }
+.mcp-group-policy > small, .mcp-members > [role=status] { font-size: max(12px,.94em); line-height: 1.65; }
+.mcp-settings .mcp-group-policy label { display: grid; gap: 4px; flex: 1 1 135px; min-width: 0; justify-content: stretch; }
+.mcp-group-policy .access-choices { flex-basis: 100%; }
+.mcp-group-rename input { flex: 1 1 180px; }
+.mcp-group-create { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 8px; }
+.mcp-group-create input { flex: 1 1 180px; }
+.mcp-members { grid-column: 1 / -2; min-width: 0; overflow-wrap: anywhere; }
+.mcp-members[open] { grid-column: 1 / -1; }
+.mcp-members summary { cursor: pointer; font-weight: 550; }
+.mcp-members .member-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mcp-members .member-tools input { flex: 1 1 150px; min-width: 0; }
+.mcp-members .restore-list span { white-space: normal; overflow-wrap: anywhere; }
+.mcp-switch span { display: flex; align-items: center; padding: 3px; width: 32px; height: 19px; border-radius: 12px; background: var(--control); }
+.mcp-switch span::after { content: ''; width: 13px; height: 13px; border-radius: 50%; background: var(--canvas); }
+.mcp-switch[aria-checked=true] span { justify-content: flex-end; background: var(--ink); }
+.mcp-service-status span, .field-risk { display: inline-flex; align-items: center; gap: 5px; }
+.mcp-service-status, .mcp-help, .draft-count, .access-level, .tree-summary, .field-heading span { font-size: max(12px,.92em); color: var(--muted); }
+.mcp-settings .mcp-service-status { margin-top: -3px; }
+.mcp-help { line-height: 1.65; }
+.mcp-help summary { color: var(--ink); }
+.mcp-help[open] > * + * { margin-top: 7px; }
+.mcp-more input[inputmode=numeric] { width: 100px; }
+.mcp-next input { flex: 1 1 185px; }
+.mcp-next small { flex: 1 0 100%; overflow-wrap: anywhere; }
+.mcp-write-default > label { font-weight: 550; }
+.mcp-settings .mcp-write-default select { width: 11em; max-width: 100%; }
+.mcp-settings .restore-list { max-height: 180px; overflow: auto; padding: 2px 0; border-block: 1px solid var(--rule); }
+.mcp-settings .restore-list label { display: grid; grid-template-columns: auto minmax(0,1fr) auto; min-height: 34px; padding: 4px 8px; cursor: pointer; color: var(--ink); }
+.mcp-settings .restore-list input[type=checkbox] { width: 15px; height: 15px; min-height: 0; accent-color: var(--ink); }
+.restore-list label:has(:checked) { background: var(--selected); }
+.restore-list label:hover { background: var(--hover); }
+.restore-list small { color: var(--muted); }
+.mcp-settings .mcp-risk, .agent-dialog .dialog-fields p.mcp-risk, .approval-actions .mcp-risk, .access-environment[data-production=true] { color: var(--danger); background: var(--removed); }
+.access-environment, .mcp-risk { border-radius: 5px; padding: 5px 9px; overflow-wrap: anywhere; }
+.access-environment { background: var(--panel); max-width: 24%; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.connection-dialog.agent-dialog { width: min(1080px, calc(100vw - 32px)); max-height: min(830px, calc(100dvh - 32px)); }
+.connection-dialog.agent-dialog > form { min-height: 0; grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr) auto auto; }
+.agent-dialog > form > fieldset { align-content: start; scroll-padding: 10px; }
+.agent-dialog .scope-heading select { width: auto; max-width: min(300px,100%); }
+.agent-dialog .rules-row, .agent-dialog .scope-heading { justify-content: start; column-gap: 18px; }
+.scope-heading > :last-child:not(.access-level), .rules-row > :last-child { margin-left: auto; }
+.agent-note { display: flex; flex-wrap: wrap; gap: 4px 16px; line-height: 1.6; }
+.agent-write-policy, .agent-write-policy > div, .agent-dialog .agent-write-policy label, .write-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0; }
+.agent-write-policy > div { margin-right: auto; }
+.agent-write-policy span:not(.error) { color: var(--muted); }
+.agent-write-policy > p { flex-basis: 100%; }
+.agent-dialog .agent-write-policy label select { width: 11em; }
+.write-actions { border-top: 1px solid var(--rule); padding-top: 10px; }
+.write-actions > p, .write-field-list { flex-basis: 100%; }
+.write-field-list { display: grid; gap: 5px 12px; grid-template-columns: repeat(auto-fit,minmax(min(100%, 145px),1fr)); min-width: 0; }
+.write-field-list > small { grid-column: 1 / -1; font-size: max(.94em,12px); color: var(--muted); }
+.write-actions .check { min-height: 28px; }
+.access-choices.access-tabs { display: none; }
+.access-panes { display: grid; grid-template-columns: minmax(284px,35%) minmax(0,1fr); border-block: 1px solid var(--rule); }
+.access-objects, .agent-fields { min-width: 0; display: flex; flex-direction: column; padding-block: 14px; gap: 8px; }
+.access-objects { padding-right: 16px; border-right: 1px solid var(--rule); }
+.agent-fields { padding-left: 16px; }
+.access-search { position: relative; }
+.access-search svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.agent-dialog .access-panes .access-search input[type=search] { padding-left: 30px; }
+.tree-actions, .field-tools, .tree-summary, .field-actions { gap: 5px; }
+.access-panes button { padding-inline: 6px; }
+.access-panes input[type=checkbox] { flex: none; margin: 0 2px; width: 15px; height: 15px; accent-color: var(--ink); }
+.load-fields { white-space: normal; color: var(--focus); border: 1px solid var(--rule); }
+.access-tree, .agent-columns { position: relative; height: clamp(144px, 31dvh, 324px); overflow: auto; scroll-padding-block: 3px; }
+.access-window { position: relative; }
+.tree-object, .tree-group, .access-field { display: flex; align-items: center; height: 36px; padding: 0 5px; gap: 5px; border-radius: 4px; }
+.tree-object button, .tree-group button { flex: 1; justify-content: start; min-width: 0; height: 32px; min-height: 0; }
+.access-panes :is(.tree-object,.tree-group):hover { background: var(--hover); }
+.access-panes :is(.tree-object,.tree-group) button:hover:enabled { background: transparent; }
+.access-panes :is(.tree-object,.tree-group) button:focus-visible { outline-offset: -2px; }
+.tree-group button { font-weight: 600; }
+.tree-object svg, .tree-group svg { flex: none; color: var(--muted); }
+.tree-object[data-current=true] { background: var(--selected); font-weight: 600; }
+.tree-object span, .tree-group span, .access-field span, .access-field code { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tree-object small, .tree-group small, .field-risk { font-size: 12px; font-variant-numeric: tabular-nums; margin-left: auto; }
+.tree-object small, .tree-group small { flex: none; max-width: 63%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tree-group small, .tree-object small, .access-field code { color: var(--muted); }
+.tree-summary, .field-actions { margin-top: auto; border-top: 1px solid var(--rule); padding-top: 7px; }
+.tree-summary { min-height: 38px; font-variant-numeric: tabular-nums; }
+.access-empty { margin: auto; padding: 18px 6px; text-align: center; color: var(--muted); line-height: 1.8; }
+.access-objects > .access-empty + .access-tree:empty { display: none; }
+.field-heading { min-height: 33px; }
+.field-heading strong:focus-visible { border-radius: 3px; outline-offset: 3px; }
+.field-tools, .batch-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.field-tools input, .batch-tools textarea, .audit-filters input { min-width: 0; flex: 1 1 125px; }
+.access-panes .access-field { gap: 10px; cursor: pointer; }
+.access-field:hover, .access-field:focus-within { background: var(--hover); }
+.access-field span:first-of-type { flex: 1 1 40%; }
+.access-field code { font: 12px var(--mono); max-width: 32%; }
+.access-field .muted { max-width: 27%; }
+.field-risk { flex: none; color: var(--danger); }
+.batch-tools { padding-bottom: 12px; border-bottom: 1px solid var(--rule); }
+.batch-tools textarea {
+  flex-basis: 180px; min-height: 48px; max-height: 120px; resize: vertical;
+  font: inherit; line-height: 1.4; color: var(--ink); background: var(--canvas);
+  border: 1px solid var(--control); border-radius: 5px; padding: 5px 8px;
+}
+.batch-tools small { font-size: 12px; flex-basis: 100%; color: var(--muted); }
+.grant-list summary, .grant-limits summary, .confirm-sections summary { cursor: pointer; padding-block: 5px; font-weight: 550; }
+.grant-limits { color: var(--muted); }
+.grant-limits .access-choices { color: var(--ink); }
+.grant-limits .grant-controls label { gap: 6px; }
+.grant-limits .grant-controls input { min-width: 0; }
+.grant-limits[open] > * + * { margin-top: 8px; }
+.grant-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; color: var(--ink); }
+.grant-controls label, .audit-dates label { display: grid; gap: 5px; min-width: 0; max-width: 100%; font-size: max(12px,.92em); }
+.grant-controls label:has(input[type=number]) { flex: 1 1 135px; }
+.grant-controls :is(input,select), .audit-dates input { min-width: 0; max-width: 100%; }
+.grant-templates { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; border-top: 1px solid var(--rule); padding-top: 10px; }
+.grant-templates label { flex: 1 1 185px; max-width: min(300px,100%); }
+.grant-templates .grant-controls small { color: var(--muted); flex: 1 1 200px; align-self: center; }
+.grant-templates [role=status]:empty { display: none; }
+.manage-keys { justify-self: start; }
+.grant-limits small { display: block; font-size: 12px; }
+.agent-grants { max-height: 200px; overflow: auto; }
+.access-status { overflow-y: auto; overflow-wrap: anywhere; max-height: 17dvh; }
+.access-status > :is([role=status],[role=alert]) { padding: 7px 20px; background: var(--panel); }
+.access-status button { margin-left: 8px; }
+.draft-count { font-variant-numeric: tabular-nums; }
+.agent-dialog .review-name { color: var(--focus); text-decoration: underline; text-underline-offset: 3px; }
+.agent-dialog .check:has(.confirm-name:focus) { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 3px; }
+.agent-dialog > form > footer { flex-wrap: wrap; }
+.confirm-action[open]:has(.confirm-sections), .audit-dialog[open] { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); }
+.confirm-action:has(.confirm-sections) { width: min(640px, calc(100vw - 32px)); }
+.confirm-action > #confirm-message { flex: 0 1 auto; }
+.confirm-sections { min-height: 70px; overflow: auto; padding: 0 14px 12px; }
+.confirm-sections:empty { display: none; }
+.confirm-sections details { border-top: 1px solid var(--rule); padding: 4px 0; }
+.confirm-action .confirm-sections p { padding: 6px 10px; background: var(--panel); max-height: none; user-select: text; }
+.audit-dialog.history-dialog { width: min(960px, calc(100vw - 32px)); }
+.audit-dialog .dialog-fields { grid-template-columns: minmax(0,1fr); overflow: auto; gap: 16px; padding: 16px 20px; }
+.audit-dialog .audit-filters { display: grid; align-items: center; gap: 10px; grid-template-columns: repeat(4,minmax(0,1fr)) auto; margin: 0; border: 0; padding: 0; min-width: 0; }
+.audit-filters .access-choices { grid-column: span 2; }
+.audit-search { grid-column: 3 / -1; display: flex; gap: 8px; min-width: 0; }
+.audit-dialog .audit-filters select { min-width: 0; max-width: 100%; }
+.audit-filters > button { grid-column: -2; justify-self: end; }
+.audit-dates { display: flex; gap: 12px; flex-wrap: wrap; grid-column: 1 / -2; }
+.audit-dates input { flex: none; }
+.audit-dialog .history-table { min-height: min(150px, 36vh); border: 0; border-block: 1px solid var(--rule); }
+.audit-dialog .history-table table { font: inherit; }
+.audit-dialog .history-table :is(th,td) { height: 36px; border-right: 0; padding-inline: 10px; }
+.audit-dialog .history-table th { font-weight: 550; }
+.audit-dialog .history-table td:nth-child(4) { font-family: var(--mono); white-space: normal; overflow-wrap: anywhere; padding-block: 7px; }
+.audit-dialog .history-table tr > :nth-child(n+6) { text-align: right; }
+.audit-dialog .history-table tr + tr td { border-top: 1px solid var(--rule); }
+.audit-dialog .history-table:focus-visible { outline-offset: -2px; }
+.audit-dialog .dialog-footer { flex-wrap: wrap; }
+.agent-write-approval > .dialog-header > div { min-width: 0; }
+.agent-write-approval #agent-write-title { display: flex; gap: 8px; align-items: center; }
+.agent-write-approval > header span { display: block; color: var(--muted); margin-top: 4px; }
+.agent-write-approval .approval-detail { padding: 16px 20px; user-select: text; }
+.agent-write-approval .approval-detail dl { gap: 9px 20px; }
+.agent-write-approval .approval-detail dd { font-family: inherit; }
+.agent-write-approval .approval-detail dd div { padding: 3px 8px; font-family: var(--mono); }
+.approval-detail .approval-section { padding-top: 12px; margin-top: 3px; border-top: 1px solid var(--rule); }
+.approval-actions .approval-duration { display: flex; align-items: center; gap: 4px; }
+.agent-write-approval .approval-actions > div { gap: 8px; }
+.agent-write-approval .approval-actions #approval-scope { line-height: 1.55; }
+.agent-write-approval .approval-actions button { padding-inline: 7px; }
+@media (max-width: 760px) {
+  .agent-dialog .access-tabs { display: flex; }
+  .access-panes { grid-template-columns: minmax(0,1fr); }
+  .access-panes[data-pane=fields] .access-objects, .access-panes[data-pane=objects] .agent-fields { display: none; }
+  .access-objects, .agent-fields { border: 0; padding-inline: 0; }
+  .agent-dialog > form > fieldset.dialog-fields { padding: 12px; gap: 9px; }
+  .agent-dialog > header.dialog-header, .agent-dialog > form > footer.dialog-footer { padding: 8px 12px; }
+  .agent-dialog .rules-row { column-gap: 9px; }
+  .mcp-settings .mcp-line { padding: 3px 0 10px; gap: 6px; }
+  .audit-dialog .audit-filters { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .audit-search, .audit-dates { grid-column: 1 / -1; }
+  .audit-dialog .audit-filters > button { grid-row: 1; }
+  .audit-dialog .audit-filters .access-choices { grid-column: 1; }
+  .audit-dialog .audit-dates label { display: grid; grid-template-columns: max-content minmax(0, 1fr); flex: 1 1 240px; align-items: center; gap: 8px; }
+  .audit-dialog .dialog-fields { gap: 8px; padding: 12px; }
+  .audit-dialog .history-table :is(th,td) { padding-inline: 6px; }
+  .approval-actions .approval-duration { flex-wrap: wrap; }
+  .agent-write-approval .approval-detail { padding: 12px; }
+}
+@media (max-width: 480px) {
+  .audit-dialog .audit-filters > button { grid-row: auto; }
+  .audit-dialog .audit-filters .access-choices { grid-column: 1 / -1; }
+  .mcp-settings .mcp-management > label > :is(input,select) { width: 100%; }
+  .agent-dialog > header.dialog-header { flex-wrap: wrap; }
+  .agent-dialog > header.dialog-header h2 { flex-basis: 100%; }
+  .agent-dialog .access-environment { max-width: 45%; }
+  .agent-dialog .draft-count { flex-basis: 100%; }
+  .agent-write-approval .approval-detail dl { gap: 8px 10px; }
+}
+@media (max-height: 480px) {
+  .agent-write-approval .approval-actions { max-height: 45dvh; overflow-y: auto; }
+}

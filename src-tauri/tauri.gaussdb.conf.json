@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "linux": {
+      "deb": {
+        "depends": ["libgcc-s1", "libstdc++6"]
+      }
+    }
+  }
+}

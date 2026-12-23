@@ -1,0 +1,12 @@
+{
+  "bundle": {
+    "linux": {
+      "deb": {
+        "depends": ["libgcc-s1"]
+      }
+    },
+    "resources": {
+      "../target/oracle-worker/dbspoke-oracle/": "oracle/"
+    }
+  }
+}

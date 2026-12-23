@@ -1,0 +1,118 @@
+name: 构建桌面安装包
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: 安装包（${{ matrix.os }}）
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            bundle: nsis
+            extension: exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: npm
+      - uses: astral-sh/setup-uv@v6
+      - name: 构建前核对提交和工作区
+        run: uv run --no-project --isolated --python 3.13.15 python scripts/package_set.py --check-source
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: drivers/gaussdb/go.sum
+      - name: 安装 Rust 工具链
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: 安装前端依赖
+        run: npm ci
+      - name: 构建 Oracle Thin 驱动
+        run: uv run --no-project --isolated --python 3.13.15 --with-requirements scripts/oracle-worker-requirements.txt python scripts/build-oracle-worker.py
+      - name: 构建 Go 协议驱动
+        shell: pwsh
+        run: ./scripts/build-gaussdb.ps1 -Profile release
+      - name: 构建 SQLI 驱动
+        shell: pwsh
+        run: ./scripts/build-gbase8s.ps1 -Profile release
+      - name: 生成 Rust 依赖许可证
+        env:
+          RUSTUP_TOOLCHAIN: '1.100.1'
+        shell: pwsh
+        run: |
+          cargo install cargo-about --version 0.9.3 --locked --features cli -j 2
+          $target = (rustc -vV | Select-String '^host: (.+)$').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Path target -Force | Out-Null
+          cargo about generate --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --target $target --locked --fail --output-file target/third-party-rust.html scripts/rust-licenses.hbs
+      - name: 构建安装包
+        env:
+          RUSTUP_TOOLCHAIN: '1.100.1'
+          DBSPOKE_BUNDLE: ${{ matrix.bundle }}
+        shell: pwsh
+        run: |
+          $driverConfig = ./scripts/driver-bundle-config.ps1
+          npm run tauri -- build --bundles $env:DBSPOKE_BUNDLE --config src-tauri/tauri.oracle.conf.json --config src-tauri/tauri.gaussdb.conf.json --config $driverConfig --config src-tauri/tauri.licenses.conf.json --ci -- --locked -j 2
+      - name: 准备独立的 MCP 验收客户端
+        shell: pwsh
+        run: |
+          $clients = Join-Path $env:RUNNER_TEMP 'dbspoke-clients'
+          New-Item -ItemType Directory -Path $clients -ErrorAction Stop | Out-Null
+          npm install --prefix $clients --no-save --no-audit --no-fund --ignore-scripts --include=optional '@openai/codex@0.177.3' '@modelcontextprotocol/inspector@2.18.0'
+          if ($LASTEXITCODE -ne 0) { throw 'MCP 验收客户端安装失败' }
+          $codex = (Get-Item -LiteralPath (Join-Path $clients 'node_modules/@openai/codex/bin/codex.js') -ErrorAction Stop).FullName
+          $inspector = (Get-Item -LiteralPath (Join-Path $clients 'node_modules/@modelcontextprotocol/inspector/clients/mcpdo/build/mcp-bin.js') -ErrorAction Stop).FullName
+          node $codex --version
+          if ($LASTEXITCODE -ne 0) { throw 'Codex CLI 启动失败' }
+          "DBSPOKE_TEST_CODEX=$codex" >> $env:GITHUB_ENV
+          "DBSPOKE_TEST_MCPDO=$inspector" >> $env:GITHUB_ENV
+      - name: 核对包内资源、许可和 MCP 双客户端权限并生成校验值
+        env:
+          RUSTUP_TOOLCHAIN: '1.100.1'
+          DBSPOKE_BUNDLE: ${{ matrix.bundle }}
+          DBSPOKE_EXTENSION: ${{ matrix.extension }}
+        shell: pwsh
+        run: |
+          $bundlePath = Join-Path 'target/release/bundle' $env:DBSPOKE_BUNDLE
+          $packages = @(Get-ChildItem -LiteralPath $bundlePath -File -Filter "*.$env:DBSPOKE_EXTENSION" -ErrorAction Stop)
+          if ($packages.Count -ne 1) { throw "需要一个安装包 $bundlePath" }
+          uv run --no-project --isolated --python 3.13.15 python scripts/verify-package.py $packages[0].FullName --record --external-clients
+          if ($LASTEXITCODE -ne 0) { throw "安装包验证失败 $($packages[0].Name)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dbspoke-${{ matrix.os }}
+          path: |
+            target/release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }}
+            target/release/bundle/${{ matrix.bundle }}/*.sha256
+            target/release/bundle/${{ matrix.bundle }}/*.build.json
+            dist/third-party-frontend.md
+            dist/licenses/tauri-plugin-dialog-MIT.txt
+            target/third-party-rust.html
+            target/release/gaussdb/licenses.json
+          if-no-files-found: error
+          compression-level: 0
+
+  verify-set:
+    name: 核对 Windows x64 安装包版本与校验值
+    needs: package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dbspoke-*
+          path: target/downloads
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --no-project --isolated --python 3.13.15 python scripts/package_set.py target/downloads > target/packages.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-verified
+          path: target/packages.json
+          if-no-files-found: error

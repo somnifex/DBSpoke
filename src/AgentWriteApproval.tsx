@@ -1,0 +1,153 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ShieldAlert } from 'lucide-react';
+import { isProduction } from './AgentPolicy';
+import { api, type Preferences, type AgentWriteDecision, type AgentWriteField, type PendingAgentWrite } from './api';
+import './agent.css';
+
+function Fields({ fields }: { fields: AgentWriteField[] }) {
+  return fields.map(({ field, value }) => <div key={field}>
+    <bdi>{JSON.stringify(field)}</bdi> = <bdi>{value.type === 'null' ? 'NULL' : value.type === 'text' ? JSON.stringify(value.value) : value.value}</bdi>
+  </div>);
+}
+
+// 审批轮询只更新队列，避免空闲时反复渲染连接列表、编辑器和结果网格。
+export function AgentWriteQueue({ labels }: { labels?: Preferences['labels'] }) {
+  const [queue, setQueue] = useState<PendingAgentWrite[]>([]);
+  const [unavailable, setUnavailable] = useState(false);
+  const requested = useRef(0);
+  const received = useRef(0);
+  const refresh = useCallback(async () => {
+    const version = ++requested.current;
+    const pending = await api.pendingAgentWrites().catch(() => null);
+    if (version <= received.current) return;
+    received.current = version;
+    setUnavailable(pending === null);
+    if (!pending) return;
+    const now = Date.now();
+    const active = pending.filter(item => item.expiresAt * 1000 > now);
+    setQueue(previous => !active.length && !previous.length ? previous : active);
+  }, []);
+  const resolved = useCallback((id: string) => {
+    // 决定或过期后立即重读，先前在途的快照不能复活旧请求。
+    received.current = requested.current;
+    setQueue(items => items.filter(item => item.request.requestId !== id));
+    void refresh();
+  }, [refresh]);
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => {
+      if (received.current === requested.current) void refresh();
+    }, 1200);
+    return () => {
+      window.clearInterval(timer);
+      received.current = requested.current;
+    };
+  }, [refresh]);
+  const current = queue[0];
+  return current ? <AgentWriteApproval
+    key={JSON.stringify([current.request.requestId, current.target, current.generation, current.policyRevision])}
+    current={current} environment={labels ? labels[current.request.connection]?.environment.trim() || '未设置' : '暂时无法读取'}
+    count={queue.length} unavailable={unavailable} resolved={resolved}/> : null;
+}
+
+function AgentWriteApproval({ current, environment, count, unavailable, resolved }: {
+  current: PendingAgentWrite; environment: string; count: number; unavailable: boolean; resolved: (id: string) => void;
+}) {
+  const { request, generation, target, policyRevision, expiresAt } = current;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const safeChoice = useRef<HTMLButtonElement>(null);
+  const submitting = useRef(false);
+  const [timed, setTimed] = useState('15');
+  const [busy, setBusy] = useState(false);
+  const [confirmDefault, setConfirmDefault] = useState(false);
+  const [error, setError] = useState('');
+  const validMinutes = /^\d+$/.test(timed) && Number(timed) >= 1 && Number(timed) <= 1440;
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+  useLayoutEffect(() => {
+    if (unavailable) setConfirmDefault(false);
+    if (!busy) safeChoice.current?.focus();
+  }, [confirmDefault, busy, unavailable]);
+  useLayoutEffect(() => {
+    const timer = window.setTimeout(() => resolved(request.requestId), Math.max(0, expiresAt * 1000 - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [expiresAt, request.requestId, resolved]);
+
+  async function decide(decision: AgentWriteDecision) {
+    if (submitting.current || !dialog.current?.open) return;
+    if (unavailable && decision.kind !== 'deny') return;
+    if (Date.now() >= expiresAt * 1000) return resolved(request.requestId);
+    submitting.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await api.decideAgentWrite(request.requestId, target, generation, policyRevision, decision);
+      if (dialog.current?.open) resolved(request.requestId);
+    } catch (reason) {
+      if (!dialog.current?.open) return;
+      submitting.current = false;
+      setError(String(reason));
+      setConfirmDefault(false);
+      setBusy(false);
+    }
+  }
+  function cancel() {
+    if (busy) return;
+    if (confirmDefault) setConfirmDefault(false);
+    else void decide({ kind: 'deny' });
+  }
+  const action = { insert: '新增', update: '更新', delete: '删除' }[request.action];
+  const production = isProduction(environment);
+  return <dialog ref={dialog} id="agent-write-approval" className="agent-write-approval" aria-labelledby="agent-write-title"
+    aria-describedby="approval-environment approval-impact" onCancel={event => { event.preventDefault(); cancel(); }}>
+    <header className="dialog-header">
+      <div><h2 id="agent-write-title"><ShieldAlert size={18} />Agent 请求{action}一行记录</h2>
+        <span>队列 {count} 项 · 有效至 {new Date(expiresAt * 1000).toLocaleString()}</span></div>
+      <button type="button" disabled={busy} onClick={cancel}>{confirmDefault ? '返回' : '拒绝并关闭'}</button>
+    </header>
+    <section className="approval-detail" aria-label="写入详情" tabIndex={0}>
+      <dl>
+        <dt>连接</dt><dd><bdi>{current.connectionName}</bdi></dd>
+        <dt>环境</dt><dd id="approval-environment" data-production={production}>
+          {production && !environment.includes('生产') && '生产环境 · '}<bdi>{environment}</bdi>
+        </dd>
+        <dt>客户端</dt><dd>{current.sessionAvailable ? '本机 stdio' : '本机 HTTP'} · 无法核实应用名称</dd>
+        <dt>密钥</dt><dd><bdi>{current.keyName}</bdi></dd>
+        <dt>执行方式</dt><dd id="approval-impact">批准后，客户端需重新提交原请求。写入成功后无法在工作台撤销。</dd>
+        <dt className="approval-section">SQLite 文件</dt><dd className="approval-section"><bdi>{current.targetLabel}</bdi></dd>
+        <dt>数据表</dt><dd><bdi>{request.object}</bdi></dd>
+        {request.key.length > 0 && <><dt>主键</dt><dd><Fields fields={request.key}/></dd></>}
+        {request.expected.length > 0 && <><dt>原值条件</dt><dd><Fields fields={request.expected}/></dd></>}
+        {request.values.length > 0 && <><dt>新值</dt><dd><Fields fields={request.values}/></dd></>}
+        <dt className="approval-section">请求编号</dt><dd className="approval-section"><code>{request.requestId}</code></dd>
+        <dt>版本</dt><dd>授权策略 {policyRevision} · 密钥授权 {generation}</dd>
+      </dl>
+    </section>
+    <footer className="dialog-footer approval-actions">
+      {unavailable && <p role="alert" className="error">暂时无法核对请求，正在重新连接。恢复前只能拒绝。</p>}
+      {error && <p role="alert" className="error">{error}</p>}
+      {/* Orca 会缓存对话框说明。动态范围由当前获焦的安全选项播报。 */}
+      <p id="approval-scope" className={confirmDefault ? 'mcp-risk' : undefined} aria-live="polite" aria-atomic="true">{confirmDefault
+        ? '此密钥在本连接已授权的所有 SQLite 写入都将免确认，仍受全局禁写限制。可在连接的 MCP 权限中恢复每次确认。'
+        : (current.sessionAvailable ? '限时和会话授权' : '限时授权') + '仅适用于此密钥、连接、表、动作和字段，期间可写入不同行。' + (current.sessionAvailable ? '会话授权最长 24 小时。' : '')}</p>
+      {confirmDefault ? <div key="confirm">
+        <button ref={safeChoice} aria-describedby="approval-scope" type="button" disabled={busy} onClick={cancel}>取消</button>
+        <button type="button" className="danger" disabled={busy} onClick={() => void decide({ kind: 'default' })}>确认默认允许</button>
+      </div> : <div key="choices">
+        <button ref={safeChoice} aria-describedby="approval-scope" className="primary" type="button" disabled={busy} onClick={cancel}>拒绝</button>
+        <button type="button" disabled={busy || unavailable} onClick={() => void decide({ kind: 'once' })}>仅允许本次</button>
+        <div className="approval-duration">
+          <label><input type="number" aria-label="授权分钟数，1 至 1440" min="1" max="1440" disabled={busy} value={timed}
+            aria-invalid={!validMinutes} aria-describedby={!validMinutes ? 'minutes-error' : undefined} onChange={event => setTimed(event.target.value)} /> 分钟</label>
+          <button type="button" disabled={busy || unavailable || !validMinutes} onClick={() => void decide({ kind: 'timed', seconds: Number(timed) * 60 })}>限时允许</button>
+        </div>
+        {current.sessionAvailable && <button type="button" disabled={busy || unavailable} onClick={() => void decide({ kind: 'session' })}>允许到本次会话结束</button>}
+        <button type="button" disabled={busy || unavailable} onClick={() => setConfirmDefault(true)}>此连接默认允许…</button>
+      </div>}
+      {!confirmDefault && !validMinutes && <p id="minutes-error" className="error">请输入 1 到 1440 之间的整数分钟数。</p>}
+    </footer>
+  </dialog>;
+}

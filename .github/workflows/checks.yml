@@ -1,0 +1,52 @@
+name: 工作区检查
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  workspace:
+    name: 工作区检查（${{ matrix.os }}）
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: 安装 Rust 工具链
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - name: 构建前端并测试剪贴板、调度日志和异步任务
+        run: |
+          npm ci
+          npm run build
+          npm test
+      - name: 检查工作台选中样式、SQL 补全回收、MCP 分组授权和写入确认窗口
+        if: runner.os == 'Windows'
+        env:
+          DBSPOKE_WORKSPACE_LAYOUT: '1'
+          DBSPOKE_WORKSPACE_LAYOUT_ONLY: '1'
+          DBSPOKE_WORKSPACE_LAYOUT_SKIP_STRESS: '1'
+          DBSPOKE_WORKSPACE_STAGES: settings,welcome,quick,sql-catalog,agent-groups,agent-write,agent-write-scope
+        run: npm run test:workbench
+      - name: 检查 WebView2 子进程退出与内存采样
+        if: runner.os == 'Windows'
+        run: ./scripts/test-windows-session-memory.ps1
+      - name: 检查 Rust 格式
+        run: cargo +1.100.1 fmt --all -- --check
+      - uses: astral-sh/setup-uv@v6
+      - name: 测试安装包同版核对和 Go 驱动许可
+        run: uv run --no-project --isolated --python 3.13.15 python -m unittest discover -s scripts -p 'test_*.py'
+      - name: 串行运行默认工作区测试
+        run: cargo +1.100.1 test --workspace --locked -j 2 -- --test-threads=1
+      - name: 运行 Clippy
+        run: cargo +1.100.1 clippy --workspace --all-targets --locked -j 2 -- -D warnings

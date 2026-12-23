@@ -1,0 +1,4 @@
+# 保持品牌源文件的 SHA-256 与设计记录一致。
+public/dbspoke.svg text eol=lf
+public/dbspoke-full.svg text eol=lf
+public/dbspoke-dark.svg text eol=lf

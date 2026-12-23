@@ -1,0 +1,39 @@
+name: 问题反馈
+description: 报告连接、查询、编辑、MCP 或界面问题
+body:
+  - type: markdown
+    attributes:
+      value: 请移除凭据、连接地址和业务数据。安全问题请按仓库 SECURITY.md 私下报告。
+  - type: input
+    id: version
+    attributes:
+      label: DBSpoke 版本或提交号
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 操作系统、安装方式、数据源及服务端版本。涉及 MCP 时注明客户端版本和接入方式。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 尽量使用示例数据库或合成数据。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 可附脱敏报错或截图。界面问题请注明窗口大小、缩放和主题。
+    validations:
+      required: true

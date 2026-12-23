@@ -1,0 +1,21 @@
+name: 功能建议
+description: 提出新的使用场景、数据源需求或交互改进
+body:
+  - type: textarea
+    id: usecase
+    attributes:
+      label: 使用场景
+      description: 你希望完成什么操作？目前遇到了什么困难？请使用虚构的连接名和数据。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 期望的操作和结果
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 适用范围
+      description: 可补充数据源、服务端版本、客户端或现有替代方法。

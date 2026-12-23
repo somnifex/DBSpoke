@@ -1,0 +1,45 @@
+[package]
+name = "tin-sqlx-dameng"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Dameng (DM8) database driver for SQLx"
+readme = "README.md"
+documentation = "https://docs.rs/tin-sqlx-dameng"
+repository = "https://gitee.com/J_Tang/sqlx-dameng.git"
+
+[lib]
+name = "sqlx_dameng"
+
+[features]
+default = ["chrono", "rust_decimal"]
+chrono = ["dep:chrono", "sqlx-core/chrono"]
+rust_decimal = ["dep:rust_decimal", "sqlx-core/rust_decimal"]
+# Declared for sqlx_core::impl_type_checking! cfg branches
+time = []
+bigdecimal = []
+integration-dm8 = []
+
+[dependencies]
+bytes.workspace = true
+dameng-protocol.workspace = true
+dameng-types.workspace = true
+futures-core.workspace = true
+futures-util = { workspace = true, features = ["std"] }
+log.workspace = true
+percent-encoding.workspace = true
+sqlx-core = { workspace = true, features = ["_rt-tokio"] }
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+either = "1"
+chrono = { workspace = true, optional = true }
+rust_decimal = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

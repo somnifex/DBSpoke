@@ -1,0 +1,18 @@
+{
+  "bundle": {
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/lib/DBSpoke/licenses/gst-plugin-tauri-0.0.2-NOTICES.txt": "../scripts/gst-plugin-tauri-0.0.2-NOTICES.txt"
+        }
+      }
+    },
+    "resources": {
+      "../dist/third-party-frontend.md": "licenses/third-party-frontend.md",
+      "../dist/licenses/tauri-plugin-dialog-MIT.txt": "licenses/tauri-plugin-dialog-MIT.txt",
+      "../target/third-party-rust.html": "licenses/third-party-rust.html",
+      "../scripts/duckdb-2.0.1-NOTICES.txt": "licenses/duckdb-2.0.1-NOTICES.txt",
+      "../vendor/tin-sqlx-dameng-0.1.1/THIRD_PARTY_NOTICES.md": "licenses/tin-sqlx-dameng-0.1.1-NOTICES.md"
+    }
+  }
+}

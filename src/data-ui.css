@@ -1,0 +1,162 @@
+/* 目录与原生工作台 */
+.native-list .section-line { padding-inline: 8px; }
+.native-list .directory-filter { margin: 4px 4px 8px; padding-inline: 8px 3px; gap: 6px; }
+.native-list .object-search { margin: 0; padding: 0; }
+.native-list .object-search::-webkit-search-cancel-button { display: none; }
+.native-list .directory-filter .icon { width: 24px; min-width: 24px; min-height: 24px; }
+.native-list .directory-empty button { width: auto; }
+
+.search-workbench { min-width: 0; container: source / inline-size; }
+.search-workbench > .search-bar { gap: 8px; }
+.search-workbench .native-header { margin-bottom: 12px; }
+.search-workbench .native-heading { margin-block: 8px 12px; gap: 4px 10px; }
+.native-heading .document-key { margin-inline-start: auto; user-select: text; }
+.data-name { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.data-name strong { min-width: 0; overflow-wrap: anywhere; user-select: text; }
+.data-name button { flex: none; padding-inline: 6px; }
+.data-name button span:empty { display: none; }
+.search-workbench .sample-bar { background: transparent; padding: 0; }
+.search-workbench .sample-risk, .search-workbench .publish-receipt, .search-workbench .redis-review {
+  border-radius: 0; padding: 8px 10px; flex-wrap: wrap;
+}
+.search-workbench .sample-risk span, .search-workbench .publish-receipt > div { flex: 1 1 210px; }
+.search-workbench > .view-switch, .record-inspector .view-switch { flex-wrap: wrap; }
+.search-workbench .workbench-feedback:has(button) { border-radius: 0; }
+.search-workbench .workbench-feedback, .record-controls { font-variant-numeric: tabular-nums; }
+.search-workbench .native-empty { padding: clamp(24px, 7vh, 72px) 8px; }
+.search-workbench .native-empty strong { font-size: var(--ui-font, 14px); font-weight: 500; color: var(--muted); }
+.search-workbench .fields-toggle { width: auto; padding-inline-end: 8px; }
+.search-workbench .field-structure { border-inline: 0; }
+.search-workbench .field-structure :is(th, td):last-child { border-right: 0; }
+
+.field-browser { container-type: inline-size; }
+.field-search { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-block: 8px; color: var(--muted); }
+.field-search .filter-box { flex: 0 1 250px; font-size: var(--ui-font, 14px); }
+.field-search > span { font-size: 12px; font-variant-numeric: tabular-nums; }
+.field-scope { min-width: 0; overflow-wrap: anywhere; }
+.field-browser th { white-space: normal; overflow-wrap: anywhere; }
+.field-browser th:first-child:nth-last-child(4) { width: 18%; }
+.field-browser th:nth-child(2):nth-last-child(3) { width: 32%; }
+.field-browser th:nth-child(4) { width: 88px; }
+.field-browser td:nth-child(3) { font: 12px/1.45 var(--mono); white-space: pre-wrap; }
+@container (max-width: 520px) {
+  .field-browser :is(th, td) { padding-inline: 5px; }
+  .field-browser th:first-child:nth-last-child(4) { width: 94px; }
+  .field-browser th:nth-child(4) { width: 68px; }
+  .field-browser .field-structure td { padding-block: 3px; line-height: 1.35; }
+  .field-browser .field-structure td:nth-child(2) { font-size: max(13px, .92em); }
+}
+.message-tabs { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--rule); margin-block: 6px 10px; }
+.message-tabs button { flex: 1 0 auto; padding-inline: 5px; gap: 3px; color: var(--muted); font-size: max(13px, .92em); border-radius: 0; }
+.message-tabs button[aria-selected=true] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px var(--ink); }
+.message-tabs button:focus-visible, .message-detail [role=tabpanel]:focus-visible { outline-offset: -2px; }
+.message-detail dt { overflow-wrap: anywhere; }
+.message-detail [role=tabpanel] > p { padding-block: 5px; }
+
+/* 用实际工作区宽度控制换行，兼顾侧栏收放。 */
+.record-query label { flex: 1 1 220px; white-space: nowrap; }
+.record-query label input, .record-lookup label input, .redis-lookup label input { flex: 1; max-width: none; }
+.record-lookup label, .redis-lookup label:last-of-type { flex: 0 1 360px; white-space: nowrap; }
+.record-lookup button[type=submit] { border-color: var(--control); }
+.record-controls { margin: 12px 0 4px; }
+.record-controls > span { color: var(--muted); }
+.record-controls > button:last-child { margin-inline-start: auto; }
+.search-records li:not(.native-empty) { align-items: center; flex-wrap: wrap; gap: 2px 4px; padding-block: 3px; }
+.search-records li:not(.native-empty):hover { background: var(--panel); }
+.search-records .search-document { flex: 1 1 180px; font-size: 13px; }
+.search-records .record-summary { padding-block: 5px; }
+.record-inspector > input { width: 100%; min-height: 32px; padding-inline: 8px; }
+.record-detail dt { font-size: 13px; }
+.record-detail small { font: 12px/1.5 var(--mono); }
+
+/* Redis 键、值和写入表单 */
+.search-workbench .redis-empty { padding-block: 12px; align-items: start; text-align: start; }
+.redis-actions .data-name { margin-inline-end: auto; }
+.redis-actions strong { font: 600 14px/1.5 var(--mono); }
+.redis-rows { margin-block: 8px; }
+.redis-rows .redis-cell { align-items: baseline; padding-block: 2px; }
+.redis-rows .redis-cell button { min-width: 26px; min-height: 26px; }
+.redis-rows .redis-cell button span:empty { display: none; }
+.redis-rows .redis-cell pre { padding-inline: 3px; user-select: text; }
+.redis-rows li > div:not(.redis-cell) { display: flex; flex-wrap: wrap; }
+.redis-write-dialog { width: min(560px, calc(100% - 28px)); }
+.redis-write-dialog .dialog-fields { grid-template-columns: minmax(0, 1fr); gap: 12px; overflow-wrap: anywhere; }
+.redis-bytes { margin: 0; padding: 0; border: 0; min-width: 0; }
+.redis-bytes legend { float: left; font-weight: 600; padding: 6px 0; }
+.redis-bytes label { display: flex; align-items: center; justify-content: end; gap: 8px; color: var(--muted); }
+.redis-bytes label select { width: auto; min-height: 28px; color: var(--ink); }
+.redis-bytes textarea { display: block; width: 100%; margin-top: 6px; resize: vertical; padding: 8px; font: 13px/1.5 var(--mono); border: 1px solid var(--control); border-radius: 5px; }
+.redis-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.redis-pair button { justify-self: end; }
+
+@container source (max-width: 600px) {
+  .native-heading > span { flex-basis: 100%; }
+  .record-query label, .record-lookup label { flex-basis: 100%; }
+  .redis-lookup label:last-of-type { flex: 1 1 150px; }
+  .search-workbench > .view-switch button { padding-inline: 6px; }
+  .redis-rows .redis-cell { grid-template-columns: minmax(0,1fr) auto; gap: 2px 6px; }
+  .redis-rows .redis-cell button { grid-column: 2; }
+  .redis-rows .redis-cell pre { grid-column: 1 / -1; }
+}
+
+/* 结果与表数据。虚拟滚动和键盘翻页使用现有行高。 */
+.results { container: results / inline-size; }
+.results .result-header { flex-wrap: wrap; gap: 4px 10px; font-variant-numeric: tabular-nums; }
+.result-header .result-pager { display: flex; align-items: center; min-width: 0; max-width: 100%; gap: 8px; white-space: nowrap; padding: 0; }
+.result-pager select { min-width: 0; min-height: 28px; padding-inline: 6px; background: var(--canvas); }
+.result-grid-footer, .table-footer, .page-filter { font-variant-numeric: tabular-nums; }
+.result-grid-footer [aria-expanded=true] { background: var(--selected); color: var(--ink); }
+.result-grid-footer .selection-size { border-inline-start: 1px solid var(--rule); padding-inline-start: 8px; color: var(--ink); }
+.result-filters .column-checks label { min-height: 28px; padding-inline: 3px; cursor: pointer; }
+.column-checks input { accent-color: var(--ink); }
+.column-checks label:hover { background: var(--hover); }
+.grid-scroll th[aria-sort] { box-shadow: inset 0 -2px var(--ink); }
+.grid-scroll .sort-header { font: inherit; }
+.table-view { overflow: auto; }
+.table-view .grid-scroll { min-height: calc(2 * var(--row-height, 28px)); }
+.table-view .grid-scroll td:first-child { text-align: end; color: var(--muted); font-variant-numeric: tabular-nums; }
+.table-view .grid-scroll td:first-child button { vertical-align: middle; margin-inline-end: 4px; }
+.table-view .grid-scroll td:first-child button:enabled:hover { color: var(--danger); }
+.table-view .grid-scroll tr.changed:last-child { position: sticky; bottom: 0; z-index: 1; }
+.table-view .grid-scroll input:focus-visible { outline-offset: -2px; }
+.table-view .page-filter { gap: 6px 10px; }
+.table-view .page-filter span { font-size: max(12px, .92em); }
+.table-view .table-footer span { overflow-wrap: anywhere; }
+.table-view .table-footer button:not(.icon) { white-space: normal; }
+
+@container results (max-width: 980px) {
+  .result-grid-footer button.grid-action { min-width: 28px; padding-inline: 5px; }
+  .result-grid-footer .grid-action svg { display: block; }
+  .result-grid-footer .grid-action span { display: none; }
+}
+@container results (max-width: 470px) {
+  .result-filters { flex-wrap: wrap; }
+  .result-filters .filter-box { flex-basis: 100%; }
+}
+
+/* 原文、导出和变更核对 */
+:is(.result-cell-dialog, .redis-write-dialog, .change-dialog, .export-dialog) .dialog-footer {
+  flex-wrap: wrap; justify-content: flex-end; gap: 8px;
+}
+:is(.redis-write-dialog, .result-cell-dialog, .change-dialog)[open] { max-height: calc(100dvh - 28px); }
+.redis-write-dialog > form, .change-dialog[open] { display: flex; flex-direction: column; max-height: calc(100dvh - 30px); }
+:is(.redis-write-dialog, .change-dialog) .dialog-fields { min-height: 0; overflow: auto; grid-auto-rows: max-content; }
+:is(.redis-write-dialog, .result-cell-dialog, .change-dialog) textarea { color: var(--ink); background: var(--canvas); }
+.data-target { overflow-wrap: anywhere; user-select: text; font-weight: 550; }
+.export-dialog .dialog-fields { gap: 0; grid-template-columns: minmax(0, 1fr); }
+.export-dialog .dialog-fields p { margin-bottom: 10px; }
+.export-dialog .dialog-fields label { display: flex; flex-wrap: wrap; gap: 6px; border: 0; border-radius: 0; padding: 10px 6px; }
+.export-dialog .dialog-fields label + label { border-top: 1px solid var(--rule); }
+.export-dialog label:hover { background: var(--hover); }
+.change-dialog { width: min(750px, calc(100% - 28px)); }
+.change-dialog .dialog-header { flex-wrap: wrap; }
+.change-dialog .dialog-header span { color: var(--ink); user-select: text; }
+.change-dialog .change-title { flex-wrap: wrap; gap: 6px 10px; }
+.change-title button { margin-inline-start: auto; }
+.change-dialog .change-title .env { margin: 0; max-width: none; border: 0; padding: 0; color: var(--number); }
+.change-dialog .change-list { scrollbar-gutter: stable; }
+.change-dialog .change-list > li { padding: 10px 6px; }
+.change-dialog .change-fields { border-inline: 0; border-radius: 0; margin-top: 8px; }
+.change-dialog .change-fields :is(td, th) { padding-inline: 8px; }
+.change-dialog .change-fields :is(td, th):last-child { border-right: 0; }
+.change-dialog .change-fields td button { white-space: normal; padding-inline: 4px; }

@@ -1,0 +1,55 @@
+[package]
+name = "dbspoke-core"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+schemars = "1"
+sha2 = "0.11"
+subtle = "2"
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "hooks", "limits"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rdkafka = { version = "=0.39.0", default-features = false, features = ["tokio", "cmake-build", "ssl-vendored", "libz-static", "zstd"] }
+redis = { version = "=1.2.2", default-features = false, features = ["tokio-rustls-comp"] }
+duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled"] }
+thiserror = "2"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+csv = "1"
+base64 = "0.22.1"
+mongodb = { version = "=3.10.2", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver", "redact-errors"] }
+percent-encoding = "2"
+url = "2"
+fallible-iterator = "0.3"
+futures-util = "0.3"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "mysql-rsa"] }
+sqlx-core = { version = "0.9.1", default-features = false }
+tin-sqlx-dameng = "=0.1.1"
+rust_decimal = { version = "1", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+sqlparser = { version = "0.64", default-features = false, features = ["std", "visitor"] }
+tokio = { version = "1", features = ["time", "macros", "rt", "net", "io-util", "process"] }
+russh = { version = "0.66.1", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "key-encryption", "key-ecdsa", "key-rsa"] }
+zeroize = "1"
+zookeeper-client = { version = "=0.11.3", features = ["tokio", "tls"] }
+rumqttc = { version = "=0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
+rsfbclient = { version = "=0.30.0", default-features = false, features = ["pure_rust"] }
+tiberius = { version = "=0.13.0", default-features = false, features = ["tds80", "rustls", "chrono"] }
+chrono = { version = "0.4", default-features = false }
+tokio-util = { version = "0.7", features = ["compat"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }
+

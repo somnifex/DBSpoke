@@ -1,0 +1,19 @@
+DBSpoke
+https://github.com/somnifex/DBSpoke
+
+Copyright (c) 2026 somnifex
+
+DBSpoke 自有代码和文档采用 MIT + NO CLAUDE License（MITNC-1.0），
+完整条款见 LICENSE。分发时须保留许可证第 1 条要求的声明和第 2 条限制。
+DBSpoke 标志和应用图标允许随本项目源码和安装包分发。
+权利人保留品牌和商标权。第三方代码、组件和素材适用其各自的许可证和声明。
+
+DBSpoke's original code and documentation are distributed under the
+MIT + NO CLAUDE License (MITNC-1.0). See LICENSE for the full terms,
+including the notice requirements in Section 1 and the exclusion in Section 2.
+The DBSpoke logos and application icons may be distributed with this project's
+source code and installation packages. The respective owners retain all rights
+to their brands and trademarks. Third-party code, components and assets remain
+subject to their own licenses and notices.
+
+License template: https://github.com/the-shop/mitnc

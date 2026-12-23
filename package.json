@@ -1,0 +1,43 @@
+{
+  "name": "dbspoke",
+  "version": "1.0.0",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/somnifex/DBSpoke.git"
+  },
+  "homepage": "https://github.com/somnifex/DBSpoke",
+  "bugs": "https://github.com/somnifex/DBSpoke/issues",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "test": "node --test scripts/agent-scope.test.mjs scripts/catalog.test.mjs scripts/error-message.test.mjs scripts/grid-clipboard.test.mjs scripts/grid-view.test.mjs scripts/group-reads.test.mjs scripts/job-summary.test.mjs scripts/record-fields.test.mjs scripts/search-tasks.test.mjs scripts/sql-completion.test.mjs",
+    "test:workbench": "node scripts/run-workbench-browser.mjs",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^2",
+    "@tanstack/react-virtual": "^3",
+    "lucide-react": "^1",
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/lang-sql": "^6",
+    "@codemirror/language": "^6",
+    "@codemirror/state": "^6",
+    "@codemirror/view": "^6",
+    "@lezer/highlight": "^1.2.5",
+    "codemirror": "^6",
+    "react": "^19",
+    "react-dom": "^19"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^5",
+    "typescript": "~5.9.3",
+    "vite": "^7"
+  }
+}

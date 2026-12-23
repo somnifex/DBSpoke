@@ -1,0 +1,27 @@
+[workspace]
+members = ["crates/core", "src-tauri"]
+default-members = ["crates/core"]
+exclude = [
+    "vendor/tao-0.38.0",
+    "vendor/sqlx-mysql-0.9.1",
+    "vendor/sqlx-postgres-0.9.1",
+    "vendor/tiberius-0.13.0",
+    "vendor/tin-sqlx-dameng-0.1.1",
+]
+resolver = "2"
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license-file = "LICENSE"
+repository = "https://github.com/somnifex/DBSpoke"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[patch.crates-io]
+tao = { path = "vendor/tao-0.38.0" }
+sqlx-mysql = { path = "vendor/sqlx-mysql-0.9.1" }
+sqlx-postgres = { path = "vendor/sqlx-postgres-0.9.1" }
+tiberius = { path = "vendor/tiberius-0.13.0" }
+tin-sqlx-dameng = { path = "vendor/tin-sqlx-dameng-0.1.1" }
