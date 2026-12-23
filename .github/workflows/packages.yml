@@ -1,6 +1,9 @@
 name: 构建桌面安装包
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
@@ -11,6 +14,8 @@ jobs:
     name: 安装包（${{ matrix.os }}）
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    env:
+      PYTHONUTF8: '1'
     strategy:
       fail-fast: false
       matrix:
