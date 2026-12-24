@@ -9,6 +9,8 @@ param(
     [switch]$CheckPermissionConcurrency,
     [switch]$CheckPermissionRetry,
     [switch]$CheckInspectorWeb,
+    [switch]$CheckSampleFiles,
+    [switch]$CheckFirstUse,
     [ValidateSet('policy','reads')][string]$CheckGroupScale,
     [switch]$CheckExport,
     [switch]$CheckEveryExport,
@@ -34,6 +36,9 @@ if ($ObserveRecovery -and (!$Rounds -or $IdleSeconds -ne 30 -or $CheckGlobalWrit
 }
 if ($TraceExport) { $CheckEveryExport=$true }
 if ($CheckEveryExport) { $CheckExport=$true }
+if (($CheckSampleFiles -or $CheckFirstUse) -and (($CheckSampleFiles -and $CheckFirstUse) -or !$ApprovalMcpSha256 -or $CheckInspectorWeb -or $CheckGroupScale -or $CheckWriteRecovery -or $CheckPermissionConcurrency -or $CheckPermissionRetry)) {
+    throw '示例文件和首次授权专项需要双程序摘要，每次只运行一个专项'
+}
 if ($CheckInspectorWeb -and (!$ApprovalMcpSha256 -or $CheckGroupScale -or $CheckWriteRecovery -or $CheckPermissionConcurrency -or $CheckPermissionRetry -or
     !$env:DBSPOKE_TEST_INSPECTOR_WEB -or ![IO.Path]::IsPathFullyQualified($env:DBSPOKE_TEST_INSPECTOR_WEB) -or !(Test-Path -LiteralPath $env:DBSPOKE_TEST_INSPECTOR_WEB -PathType Leaf))) {
     throw '图形接入专项需要双程序摘要和 DBSPOKE_TEST_INSPECTOR_WEB 绝对路径，请与其他专项分开运行'
@@ -206,7 +211,7 @@ function Wait-TestControl([string]$Name, [switch]$Absent) {
             round=$round; expected=$Name; active=@($active); elapsed=$clock.Elapsed.TotalSeconds
             ariaAvailable=[bool]$aria; stage=$probeStage
             gridFound=[bool]$scope; windowMarkerFound=[bool]$windowMarker
-            windowMarkerOffscreen=if ($windowMarker) { $windowMarker.Current.IsOffscreen }
+            windowMarkerOffscreen=$(if ($windowMarker) { $windowMarker.Current.IsOffscreen })
             otherMarkers=@($window.FindAll($descendants,[Windows.Automation.Condition]::TrueCondition) |
                 ForEach-Object { $_.Current.Name } | Where-Object { $_ -match '^Result-[0-9]+-[0-9]+$' } | Select-Object -First 5)
         }
@@ -527,7 +532,7 @@ try {
         $null=Get-TestMapping
         if (Get-Process -Name dbspoke,dbspoke-mcp -ErrorAction SilentlyContinue) { throw '已有 DBSpoke 进程' }
         $runner=Join-Path $PSScriptRoot 'verify-windows-workbench.mjs'
-        $scenario=if ($CheckInspectorWeb) { '--release-inspector' } elseif ($CheckPermissionRetry) { '--release-retry' } elseif ($CheckPermissionConcurrency) { '--release-concurrency' } elseif ($CheckGroupScale) { "--release-group-$CheckGroupScale" } elseif ($CheckWriteRecovery) { '--release-recovery' } else { '--release-approval' }
+        $scenario=if ($CheckFirstUse) { '--release-first-use' } elseif ($CheckSampleFiles) { '--release-files' } elseif ($CheckInspectorWeb) { '--release-inspector' } elseif ($CheckPermissionRetry) { '--release-retry' } elseif ($CheckPermissionConcurrency) { '--release-concurrency' } elseif ($CheckGroupScale) { "--release-group-$CheckGroupScale" } elseif ($CheckWriteRecovery) { '--release-recovery' } else { '--release-approval' }
         node $runner $exe 1 $scenario $root $v1 $ReleaseSha256 $ApprovalMcpSha256
         if ($LASTEXITCODE) {throw "安装包专项失败 $scenario"}
         return

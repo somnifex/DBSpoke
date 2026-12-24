@@ -1,8 +1,9 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { Check, Copy, Plug, Activity, ChevronRight, CheckCircle2, CircleAlert, Plus, ShieldCheck } from 'lucide-react';
 import { api, type AgentGroup, type AgentPolicy, type HttpStatus, type ScopePolicySnapshot } from './api';
+import { RuleSummary, type EditRule } from './McpRules';
 import { GroupMembers } from './GroupMembers';
-import { effectiveAccess, impactText, isProduction, levels, names, type AgentData } from './AgentPolicy';
+import { impactText, isProduction, levels, names, type AgentData } from './AgentPolicy';
 import { PreferencesContext } from './preferences';
 import { confirmAction } from './confirmAction';
 import { isImeKey } from './ime';
@@ -67,7 +68,8 @@ function parseTerms(text: string) {
   return [...new Set(text.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean))];
 }
 
-export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, currentId, selectKey, onHttp }: {
+export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, currentId, selectKey, onHttp, editRule }: {
+  editRule: EditRule;
   data: AgentData; reload: () => Promise<void>; lock: (busy: boolean) => void;
   draft: AgentDraft; edit: (value: Partial<AgentDraft>) => void;
   groupsOnly: boolean; currentId?: string; selectKey: (id: string) => void;
@@ -125,7 +127,7 @@ export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, cur
       '权限上限：' + names[snapshot.settings.ceiling] + ' → ' + names[proposed.ceiling] + '（全局上限：' + names[parent.ceiling] + '）',
       '写入：' + writeLabel[snapshot.settings.write] + ' → ' + writeLabel[proposed.write],
       '分组策略版本 ' + snapshot.revision + ' · 上级版本 ' + snapshot.parentRevision,
-      '已撤销的对象和字段不会因权限放宽而恢复。',
+      '分组限制不删除精确清单，放宽后原授权可能恢复。已明确撤销的授权不会恢复。',
     ];
     if (!(await confirmAction(title, preview.join('\n'), '保存分组策略'))) return;
     if (proposed.write === 'allow' && (snapshot.settings.write !== 'allow' || followsParent !== snapshot.followsParent)) {
@@ -146,10 +148,10 @@ export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, cur
     setFeedback('分组已重命名为「' + name + '」。');
     await reload();
   }
-  function productionWarning(client?: string) {
-    const ids = new Set(data?.grants.filter((g) => (!client || g.client === client) && (g.expiresAt == null || g.expiresAt > Date.now()/1000)).map((g) => g.connection));
-    const names = data?.profiles.filter((p) => ids.has(p.id) && isProduction(environments[p.id]?.environment)).map((p) => p.name);
-    return names?.length ? `\n涉及生产环境「${names.join('」、「')}」，请核对保留的访问范围。` : '';
+  function productionWarning() {
+    // 暂停期间判定会隐藏连接，不能仅根据当前可见结果提示生产目标。
+    const names = data.profiles.filter(p => isProduction(environments[p.id]?.environment)).map(p => p.name);
+    return names.length ? `\n工作区包含生产环境「${names.join('」、「')}」，请核对恢复后的访问范围。` : '';
   }
   const terms = settings?.sensitiveTerms ?? [];
   // 等价的分隔符或重复词只在输入框内保留，避免输入逗号时光标跳回。
@@ -248,23 +250,20 @@ export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, cur
       ? `将清除 ${restored.length} 个连接的全局例外，适用于所有密钥。保留各密钥的分组和连接配置。`
       : patch.sensitiveTerms
         ? `保存 ${labels.length} 个附加敏感词。用于标记字段和排除批量只读，不会撤销已有授权。`
-        : patch.defaultAccess
-          ? `全局默认权限改为「${names[next.defaultAccess]}」。仅影响跟随全局的连接。`
-          : patch.ceiling
-            ? `权限上限改为「${names[next.ceiling]}」，对所有连接生效。`
-            : next.paused
-              ? '暂停所有密钥并保留授权。'
-              : '恢复所有未单独暂停的有效密钥。' + productionWarning();
+        : patch.ceiling
+          ? `权限上限改为「${names[next.ceiling]}」，对所有连接生效。`
+          : next.paused
+            ? '暂停所有密钥并保留授权。'
+            : '恢复所有未单独暂停的有效密钥。' + productionWarning();
     const affected = patch.overrides
       ? restored
           .map((p) => `${p.name} · ${names[settings.overrides[p.id]]} → 清除全局例外`)
           .join('\n')
-      : data.profiles.filter((p) => effectiveAccess(settings, p.id) !== effectiveAccess(next, p.id))
-          .map((p) => `${p.name} · ${names[effectiveAccess(settings, p.id)]} → ${names[effectiveAccess(next, p.id)]}`).join('\n');
+      : '';
     if (
       !(await confirmAction(
         '确认权限变化',
-        summary + '\n' + (impacts.length && patch.paused == null ? '收回的权限需要重新授予。' : '现有授权范围保持不变。'),
+        summary + '\n' + (patch.write === 'disabled' ? '已移除的动作需要重新授予。' : '保留精确授权清单，放宽后仍有效的授权可能恢复。'),
         '确认应用',
         [
           { title: patch.overrides ? '清除全局例外的连接' : '全局规则变化（不含密钥独立配置）', text: affected, expanded: true },
@@ -399,27 +398,8 @@ export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, cur
               )}
             </details>
           <div className="mcp-line">
-            <div className="mcp-split">
-              <div className="mcp-title">
-                <ShieldCheck size={16} />
-                <strong>全局默认权限</strong>
-              </div>
-              <div className="access-choices" role="group" aria-label="全局默认权限">
-                {levels.map((level) => (
-                  <button
-                    key={level}
-                    data-default={level}
-                    aria-pressed={settings.defaultAccess === level}
-                    disabled={disabled || levels.indexOf(level) > levels.indexOf(settings.ceiling)}
-                    onClick={() => {
-                      if (level !== settings.defaultAccess) void run(() => change({ defaultAccess: level }));
-                    }}
-                  >
-                    {names[level]}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <RuleSummary data={data} target={{kind:'global',client:null,id:''}} edit={editRule}/>
+            <div className="mcp-title"><ShieldCheck size={16} /><strong>全局硬限制与写入</strong></div>
             <div className="mcp-split mcp-write-default">
               <label htmlFor="mcp-write-mode">全局 Agent 写入策略</label>
               <select id="mcp-write-mode" aria-label="全局 Agent 写入默认行为" disabled={disabled} value={settings.write} onChange={(event) => {
@@ -458,7 +438,8 @@ export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, cur
             {data.clients.map(c => <option key={c.id} value={c.id}>{c.name} · {c.id.slice(0,8)}</option>)}
           </select></label>}
             <section className="mcp-groups" aria-labelledby="mcp-groups-title">
-              <h3 id="mcp-groups-title">连接分组</h3>
+              <h3 id="mcp-groups-title">MCP 分组</h3>
+              <p>分组规则适用于当前和未来成员。侧栏分组只影响显示。</p>
               {data.groups.map((group) => <div className="mcp-group-row" key={group.id}>
                 {rename?.id === group.id ? <div className="mcp-group-rename">
                   <input
@@ -478,7 +459,9 @@ export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, cur
                 </div> : <><strong>{group.name}</strong><span>{group.connections} 个连接</span>
                   <button type="button" className="bordered" disabled={disabled || !!rename} onClick={() => edit({ rename: { id: group.id, name: group.name, original: group.name } })}>重命名</button>
                 </>}
-                {current && (() => {
+                <RuleSummary data={data} target={{kind:'group',client:null,id:group.id}} edit={editRule}/>
+                {current && <RuleSummary data={data} target={{kind:'group',client:current.id,id:group.id}} edit={editRule}/>}
+                {current && <details className="mc-group-advanced"><summary>高级精确授权与写入</summary>{(() => {
                   const scope = currentGroupPolicies[group.id];
                   if (!scope) {
                     const failure = groupPolicies?.clientId === current.id && groupPolicies.snapshot === data.snapshot && groupPolicies.errors[group.id];
@@ -523,10 +506,10 @@ export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, cur
                     </div>}
                   </div>;
                 })()}
-                {current && <GroupMembers key={current.id} group={group} client={current} profiles={data.profiles}
-                  stateRevision={data.policy.stateRevision} disabled={disabled || !currentGroupPolicies[group.id]} paused={settings.paused} run={run} reload={reload} />}
+                <GroupMembers key={current.id} group={group} client={current} profiles={data.profiles}
+                  stateRevision={data.policy.stateRevision} disabled={disabled || !currentGroupPolicies[group.id]} paused={settings.paused} run={run} reload={reload} /></details>}
                 <button type="button" className="mcp-remove-group" disabled={disabled} onClick={() => void run(async () => {
-                  if (!(await confirmAction('删除分组', `删除「${group.name}」后，${group.connections} 个连接将移出该分组，跟随分组的连接将保留当前配置，转为独立设置。`, '删除分组'))) return;
+                  if (!(await confirmAction('删除分组', `删除「${group.name}」后，${group.connections} 个连接将移出该分组，分组动态规则不再适用，移出后权限可能改变。`, '删除分组'))) return;
                   try {
                     await api.deleteAgentGroup(group.id, group.revision);
                     if (rename?.id === group.id) edit({ rename: undefined });
@@ -562,9 +545,7 @@ export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, cur
               </select>
             </label>
             <span className="mcp-key-summary" role="status">
-              本地授权有效 {new Set(data.grants.filter(g => g.effective !== 'deny' && !settings.paused &&
-                (g.expiresAt == null || g.expiresAt > Date.now()/1000) && data.clients.some(c => c.id === g.client && !c.paused &&
-                  (c.expiresAt == null || c.expiresAt > Date.now()/1000))).map(g => g.connection)).size} 个连接 · 全局强制禁止 {data.profiles.filter(p => settings.ceiling === 'deny' || settings.overrides[p.id] === 'deny').length} 个 · 全局例外 {overrides.length} 个
+              权限快照：{data.dynamic ? new Set(data.dynamic.decisions.filter(d=>d.visible).map(d=>d.connection)).size : '未知'} 个连接可见 · 全局例外 {overrides.length} 个
             </span>
             <details className="mcp-help" open={termsOpen} onToggle={(e) => setTermsOpen(e.currentTarget.open)}>
               <summary><ChevronRight size={16} />批量恢复与敏感字段</summary>

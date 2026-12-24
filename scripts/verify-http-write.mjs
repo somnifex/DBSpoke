@@ -40,7 +40,8 @@ async function withStdio(program, workspace, client, token, verify) {
     await rpc('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'dbspoke-test',version:'1'}});
     send({method:'notifications/initialized'});
     await verify(async (name, request, state)=>{
-      const args = name==='write_records' ? request : {request_id:request.requestId};
+      const args = name==='write_records' ? request : {requestId:request.requestId};
+      if (state==='foreign') {const reply=await exchange('tools/call',{name,arguments:args}); assert.equal(reply.result?.isError,true);return;}
       checkReceipt(await rpc('tools/call',{name,arguments:args}),request,state);
     }, async (request, committedNote) => {
       const id = ++seq;
@@ -310,12 +311,12 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     return reply;
   }
   async function receipt(name, request, state) {
-    const args = name === 'write_records' ? request : {request_id:request.requestId};
+    const args = name === 'write_records' ? request : {requestId:request.requestId};
     const reply = await httpTool(name, args);
-    if (state === 'accessDenied') {
-      assert.equal(reply.error?.code,-32602,'仅结构授权必须拒绝写入');
-      assert.equal(reply.error.message,"此请求超出 Agent 授权范围或授权已撤销");
-      assert.equal(reply.result,undefined);
+    if (state === 'accessDenied' || state === 'foreign') {
+      assert.equal(reply.error,undefined);
+      assert.equal(reply.result.isError,true);
+      assert.equal(reply.result.structuredContent.message,'此请求超出 Agent 授权范围或授权已撤销');
       return;
     }
     assert(!reply.error && reply.result && !reply.result.isError, name + ' 返回错误');
@@ -349,8 +350,21 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   const [[client]] = read("SELECT id FROM agent_clients WHERE name='WriteTest'");
   if (releaseConcurrency || process.env.DBSPOKE_TEST_INFLIGHT === '1') {
     const { verifyInflight } = await import('./verify-inflight.mjs');
+    // 分开观测两种传输的读锁，DemoB 只授予本轮排序和投影需要的字段。
+    const [[second]] = read("SELECT id FROM profiles WHERE name='DemoB' AND read_only=1");
+    await click(page,'编辑连接 DemoB');
+    await click(editor,'MCP 权限');
+    await click(access,'查看 orders');
+    for (const name of ['id','note']) await access.getByLabel(name,{exact:true}).check();
+    await click(access,'查询数据');
+    await access.locator('.confirm-name').check();
+    await click(access,'预览并应用');
+    await click(confirm,'确认应用');
+    await access.locator('.connection-feedback .success').waitFor();
+    await click(access,'返回');
+    await click(editor,'关闭');
     await withStdio(mcpProgram,workspace,client,token,async (_call, _interrupt, stdio) => {
-      await verifyInflight({ page, ui, click, read, root, connection, client, stdio,
+      await verifyInflight({ page, ui, click, read, root, connection, second, client, stdio,
         http: args => httpTool('read_records',args) });
     });
     unchanged();
@@ -458,19 +472,20 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
       await call('write_request_status',blocked,'approved');
       await interruptCommit(blocked);
     });
-    await receipt('write_request_status',blocked,'executing');
+    await receipt('write_request_status',blocked,'foreign');
     unchanged();
-    // 只加速超时，不伪造请求状态。中断后由同一 Key 跨传输复查。
+    // 只加速超时，不伪造请求状态。中断后跨传输拒绝，工作区保留回执。
     const clock = new DatabaseSync(workspace,{timeout:3000});
     try {
       const age = clock.prepare("UPDATE agent_write_requests SET execution_started_at=unixepoch()-301 WHERE id=? AND client=? AND connection=? AND state='executing' AND payload IS NULL AND execution_started_at IS NOT NULL");
       assert.equal(age.run(blocked.requestId,client,connection).changes,1);
     } finally { clock.close(); }
-    await receipt('write_request_status',blocked,'unknown');
-    await receipt('cancel_write_request',blocked,'unknown');
-    await receipt('write_request_status',blocked,'unknown');
+    await receipt('write_request_status',blocked,'foreign');
+    await receipt('cancel_write_request',blocked,'foreign');
+    await receipt('write_request_status',blocked,'foreign');
+    assert.deepEqual(read(`SELECT state,payload FROM agent_write_requests WHERE id='${blocked.requestId}'`),[['unknown',null]]);
     unchanged();
-    console.log('PASS SQLite 提交等待时中断 stdio 子进程，HTTP 核对执行中和加速过期后的未知状态，两库未变化');
+    console.log('PASS stdio 中断后 HTTP 拒绝跨传输复查，原请求超时后保留未知状态');
 
     // 只延长本次成功回执的保存窗口，业务库和实际审批路径不变。
     const committedNote = 'post-commit-interrupted';
@@ -506,19 +521,18 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
             const age = ledger.prepare("UPDATE agent_write_requests SET execution_started_at=unixepoch()-301 WHERE id=? AND client=? AND connection=? AND state='executing' AND execution_started_at IS NOT NULL");
             assert.equal(age.run(postCommit.requestId,client,connection).changes,1);
           }
-          await call('write_request_status',postCommit,state);
-          await receipt('cancel_write_request',postCommit,state);
+          await call('write_request_status',postCommit,'foreign');
+          await receipt('cancel_write_request',postCommit,'foreign');
           const reply = await httpTool('write_records',postCommit);
-          assert.equal(reply.error?.code,-32602,'其他会话不能重新执行原请求');
-          assert.equal(reply.result,undefined);
-          await receipt('write_request_status',postCommit,state);
+          assert.equal(reply.result?.isError,true,'其他会话不能重新执行原请求');
+          await receipt('write_request_status',postCommit,'foreign');
           assert.deepEqual({...stored()},{state,affected:null,payload:null});
           assert.equal(version(),committedVersion,'中断后复查产生额外提交');
           unchanged();
         }
       });
     } finally { ledger.close(); witness.close(); }
-    console.log('PASS SQLite 已提交且回执未保存时中断 stdio，新进程和 HTTP 复查执行中及未知状态，跨会话重送被拒，两库无额外变更');
+    console.log('PASS SQLite 已提交且回执未保存时中断 stdio，新进程和 HTTP 均不能接管原会话回执，跨会话重送被拒，两库无额外变更');
 
     // 回执可能写入报错，也可能没有匹配行。两种情况都不能向客户端确认成功。
     async function verifyLostReceipt(call, note, ignore) {
@@ -574,7 +588,7 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   }
   await access.locator('.confirm-name').check();
   await click(access,'预览并应用');
-  const preview = confirm.locator('details').filter({hasText:'保存后的 Agent 写入权限'});
+  const preview = confirm.locator('details').filter({hasText:'保存后的 Agent 写入配置'});
   await preview.waitFor();
   const summary = await preview.innerText();
   for (const label of ['新增','更新','删除整行','"id"','"note"']) assert(summary.includes(label));
@@ -594,8 +608,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     await call('write_request_status',request,'succeeded');
   }
   // 已批准但尚未执行的请求不能沿用之前的策略版本。
-  await receipt('write_request_status',prior,'invalidated');
-  await receipt('write_records',prior,'invalidated');
+  await receipt('write_request_status',prior,'foreign');
+  await receipt('write_records',prior,'foreign');
   unchanged();
   console.log('PASS 修改连接授权后旧批准失效，原请求未写入');
   const timed = await pending('timed-note');
@@ -624,7 +638,7 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   console.log('PASS 限时更新、同范围新请求、跨动作重新确认、新增和删除临时行');
 
   // 用本机时间等待真实到期，不直接修改工作区的授权记录。
-  const [[remaining]] = read('SELECT expires_at-unixepoch() FROM agent_write_leases WHERE session IS NULL');
+  const [[remaining]] = read("SELECT expires_at-unixepoch() FROM agent_write_leases WHERE session='http'");
   assert(remaining > 0 && remaining <= 60);
   await page.waitForTimeout((remaining + 1) * 1000);
   const afterExpiry = await pending('after-expiry');
@@ -640,27 +654,29 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   await focused(confirm,'取消');
   await click(confirm,'确认应用');
   await access.locator('.connection-feedback .success').waitFor();
-  await receipt('write_request_status',afterExpiry,'invalidated');
-  await receipt('write_records',afterExpiry,'invalidated');
+  await receipt('write_request_status',afterExpiry,'foreign');
+  await receipt('write_records',afterExpiry,'foreign');
   unchanged();
   console.log('PASS 收紧至只读后旧批准失效，两库无变化');
-  async function grantNoteUpdate() {
+  async function restoreWritePolicy() {
+    const before = read('SELECT id,scope FROM agent_grants');
     await click(access,'查看 orders');
-    for (const name of ['id','note']) await access.getByLabel(name,{exact:true}).check();
+    for (const name of ['id','note']) assert(await access.getByLabel(name,{exact:true}).isChecked());
     await click(access,'查询数据');
     await enableWrites();
-    await access.getByLabel('orders 更新',{exact:true}).check();
-    await access.getByLabel('orders 可写字段 note',{exact:true}).check();
-    await access.locator('.confirm-name').check();
+    assert(await access.getByLabel('orders 更新',{exact:true}).isChecked());
+    assert(await access.getByLabel('orders 可写字段 note',{exact:true}).isChecked());
+    assert.equal(await access.locator('.confirm-name').count(),0,'仅恢复策略不应要求重新配对');
     await click(access,'预览并应用');
     await focused(confirm,'取消');
     await click(confirm,'确认应用');
     await access.locator('.connection-feedback .success').waitFor();
     await click(access,'返回');
     await click(editor,'关闭');
+    assert.deepEqual(read('SELECT id,scope FROM agent_grants'),before);
   }
-  await grantNoteUpdate();
-  await receipt('write_records',afterExpiry,'invalidated');
+  await restoreWritePolicy();
+  await receipt('write_records',afterExpiry,'foreign');
   unchanged();
   const restored = await pending('after-restore');
   await click(approval,'此连接默认允许…');
@@ -691,8 +707,11 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     return read("SELECT scope_id,revision,settings,follows_parent FROM agent_scope_policies WHERE scope_type='connection' ORDER BY scope_id");
   }
   const beforeCopy = savedModes();
+  const beforeGrants = read('SELECT id,scope FROM agent_grants');
+  assert.equal(beforeGrants.length,1);
+  assert(JSON.parse(beforeGrants[0][1]).write_grants.length > 0);
   await access.locator('.grant-limits summary').click();
-  await click(access,'代入默认');
+  await click(access,'代入精确配置');
   assert.equal(await writeMode.inputValue(),'confirm');
   assert.deepEqual(savedModes(),beforeCopy);
   await click(access,'预览并应用');
@@ -712,20 +731,17 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   assert.equal(current[3],0);
   assert(current[1]>beforeCopy.find(row=>row[0]===connection)[1]);
   assert.equal(JSON.parse(current[2]).defaultAccess,'structure');
-  const [[scope]] = read('SELECT scope FROM agent_grants');
-  const grant = JSON.parse(scope);
-  assert.equal(grant.objects.find(item=>item.name==='orders').query,false);
-  assert.equal(grant.writeGrants?.length ?? 0,0);
+  assert.deepEqual(read('SELECT id,scope FROM agent_grants'),beforeGrants);
   const restricted = update('structure-only');
   await receipt('write_records',restricted,'accessDenied');
   assert(!read('SELECT id FROM agent_write_requests').some(([id])=>id===restricted.requestId));
   unchanged();
-  console.log('PASS 代入默认仅修改草稿，取消预览保留原策略，保存仅结构后拒绝写入');
+  console.log('PASS 代入精确配置仅修改草稿，取消保留原策略，限制为结构后清单不变且拒绝写入');
   await click(access,'返回');
   await click(editor,'关闭');
   await click(page,'编辑连接 DemoA');
   await click(editor,'MCP 权限');
-  await grantNoteUpdate();
+  await restoreWritePolicy();
   const oldTarget = await pending('old-target-only');
   await click(approval,'仅允许本次');
   await approval.waitFor({state:'detached'});
@@ -740,8 +756,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   assert.equal(saved.length,1);
   assert.equal(saved[0][0],connection);
   assert.equal(toNamespacedPath(saved[0][1]),toNamespacedPath(newPath));
-  await receipt('write_request_status',oldTarget,'invalidated');
-  await receipt('write_records',oldTarget,'invalidated');
+  await receipt('write_request_status',oldTarget,'foreign');
+  await receipt('write_records',oldTarget,'foreign');
   unchanged();
   console.log('PASS 切换数据库文件后原请求失效，新旧目标均无变化');
 
@@ -754,7 +770,7 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     const [[demoB]] = read("SELECT id FROM profiles WHERE name='DemoB'");
     await click(page,'编辑连接 DemoB');
     await click(editor,'MCP 权限');
-    await click(access,'查询数据');
+    await click(access,releaseConcurrency ? '查看结构' : '查询数据');
     await click(access,'预览并应用');
     await focused(confirm,'取消');
     await runDesktop('policy-second',async second=>{

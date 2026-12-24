@@ -27,6 +27,7 @@ def unpack(package, destination):
     if sys.platform == "win32" and package.suffix == ".exe":
         seven_zip = shutil.which("7z") or str(Path(os.environ["ProgramFiles"]) / "7-Zip/7z.exe")
         subprocess.run([seven_zip, "x", str(package), f"-o{destination}", "-y"], check=True)
+        check_nsis_plugins(destination)
         yield destination / "dbspoke.exe", destination
     elif sys.platform == "linux" and package.suffix == ".deb":
         subprocess.run(["dpkg-deb", "-x", package, destination], check=True)
@@ -326,6 +327,33 @@ def check_rust_licenses(report):
     print(f'核对通过 Rust 许可报告的 {len(actual)} 个第三方包和版本组合', flush=True)
 
 
+def check_nsis_plugins(resources):
+    # 这些文件只在安装时展开，不属于安装目录清单。先核对声明，再使用其中的摘要。
+    notice = resources / 'licenses/nsis-3.13-NOTICES.txt'
+    if digest(notice) != digest(ROOT / 'scripts' / notice.name):
+        raise SystemExit('NSIS 许可声明与构建输入不一致')
+    entries = re.findall(r'^SHA-256  ([0-9a-f]{64})  (\S+\.dll)$',
+                         notice.read_text(encoding='utf-8'), re.MULTILINE)
+    expected = {name: sha for sha, name in entries}
+    required = {'nsDialogs.dll', 'NSISdl.dll', 'nsis_tauri_utils.dll', 'StartMenu.dll', 'System.dll'}
+    if expected.keys() != required or len(entries) != len(required):
+        raise SystemExit('NSIS 插件摘要清单不完整或有重复项')
+    artwork = ROOT / 'src-tauri/installer'
+    expected['modern-header.bmp'] = digest(artwork / 'header.bmp')
+    expected['modern-wizard.bmp'] = digest(artwork / 'sidebar.bmp')
+    folder = resources / '$PLUGINSDIR'
+    if not folder.is_dir() or folder.is_symlink() or folder.is_junction():
+        raise SystemExit('缺少普通的 NSIS 插件目录')
+    actual = {path.name for path in folder.iterdir()}
+    if actual != expected.keys():
+        raise SystemExit(f'NSIS 临时文件缺少 {sorted(expected.keys() - actual)}，多出 {sorted(actual - expected.keys())}')
+    for name, sha in expected.items():
+        path = folder / name
+        if path.is_symlink() or digest(path) != sha:
+            raise SystemExit(f'NSIS 临时文件与声明或素材不符 {name}')
+    print(f'核对通过 NSIS 的 {len(entries)} 个插件和两张安装位图', flush=True)
+
+
 def check_resources(resources, profile):
     expected = {}
     for config in ("tauri.conf.json", "tauri.licenses.conf.json"):
@@ -337,7 +365,7 @@ def check_resources(resources, profile):
         "licenses/LICENSE", "licenses/NOTICE", "skills/dbspoke-read/SKILL.md",
         "licenses/third-party-frontend.md", "licenses/third-party-rust.html",
         "licenses/tauri-plugin-dialog-MIT.txt", "licenses/duckdb-2.0.1-NOTICES.txt",
-        "licenses/tin-sqlx-dameng-0.1.1-NOTICES.md",
+        "licenses/tin-sqlx-dameng-0.1.1-NOTICES.md", "licenses/nsis-3.13-NOTICES.txt",
     ):
         if target not in expected:
             raise SystemExit(f"打包配置缺少必需资源 {target}")

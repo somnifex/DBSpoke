@@ -5,10 +5,10 @@ description: 通过 DBSpoke 本机 MCP 浏览已授权对象、核对字段、�
 
 # 使用 DBSpoke 查询数据和执行授权写入
 
-一个密钥可关联多个显式授权的连接。每个连接独立选择对象、字段和动作。用户添加授权后重新发现连接即可。暂停、到期、密钥重置或权限缩减时，停止使用原游标。请用户在「编辑连接 → MCP 权限」核对具体范围，在「MCP 管理」核对密钥状态和默认权限。不要索取密钥。
+密钥按动态范围生效。暂停、到期、密钥重置或权限缩减后停止使用原游标。不要索取密钥。
 
-1. 调用 `list_connections` 获取当前配置能访问的连接。根据用户指定的连接名称选取连接 ID。存在多个匹配项时，请用户指定目标。
-2. 调用 `list_objects` 获取可见对象，再用 `describe_object` 获取目标对象的可见字段及类型。对象返回 `schema` 时，将它与对象名称一并传给 `describe_object`。
+1. 用户问“我连接了哪些数据库”时先调用 `list_connections`，传 `{"view":"connected"}`。仅报告该密钥可见且桌面已连接的结果。空集合是成功结果；`complete=false` 时须说明状态无法完整核实，不能断言没有连接。不要从保存配置、历史、缓存或 MCP 自身访问推断在线。省略 view 发现全部可见连接。同名时请用户指定目标。
+2. 调用 `list_namespaces`、`list_objects` 发现可见范围，再用 `describe_object` 获取字段和类型。对象返回 `schema` 时一并传入。
 3. 连接支持查询且对象获准读取数据时，调用 `read_records`，传入连接 ID、对象名称和回答问题所需的字段。对象返回 `schema` 时也传入该值。按需指定 `equals`、`sort` 和 `limit`。
 4. 收到 `nextCursor` 且仍需数据时，将它作为下一次的 `cursor`，保留其余查询参数。游标过期时从首批重新读取。收到 `truncated` 时说明结果不完整。分页期间发生的数据库更改可能影响后续结果。
 
@@ -40,9 +40,9 @@ Agent 写入与结构及记录读取分开授权。当前只开放通过验证�
 
 调用 `write_records` 前，先核对连接、可见对象和字段。向用户说明目标连接、表、动作及拟修改值，请用户在桌面核对文件。更新只修改获准的非主键字段。用户确认后使用 UUID 作为 `requestId`。免确认策略下首次调用就可能写入。
 
-- 收到 `pending` 时等待桌面处理。用 `write_request_status` 查询原编号，参数为 `request_id`。只有收到对应的 `approved` 后才用原编号和完全相同的内容再次调用 `write_records` 执行。
+- 收到 `pending` 时等待桌面处理。用 `write_request_status` 查询原编号，参数为 `requestId`。只有收到对应的 `approved` 后才用原编号和完全相同的内容再次调用 `write_records` 执行。
 - 仅当回执的 `requestId` 匹配、状态为 `succeeded` 且 `affected` 为 1 时报告成功。回执丢失或不一致时先查原编号并核对目标记录。
-- 用户要求取消时，向 `cancel_write_request` 传入原编号 `request_id`，按实际返回状态报告结果。拒绝、取消、过期、失败或目标变化后停止，不重新编号提交。
+- 用户要求取消时，向 `cancel_write_request` 传入原编号 `requestId`，按实际返回状态报告结果。拒绝、取消、过期、失败或目标变化后停止，不重新编号提交。
 
 每次确认只对当前请求有效。限时或本次 stdio 会话授权只可重复用于同一 Key、连接、目标、对象、动作和字段范围，不能更换目标或载荷。无状态 HTTP 不支持会话授权。`write_request_status` 用于查询原编号的状态，`cancel_write_request` 只取消尚未执行的请求。状态为 `executing` 或 `unknown` 时，保留原编号并先在 DBSpoke 核对目标数据库，禁止自动重试或生成新编号。
 

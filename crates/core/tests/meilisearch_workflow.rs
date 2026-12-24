@@ -332,7 +332,7 @@ async fn verify_meilisearch() {
                 [legacy_scope.to_string(), legacy.grant.id.clone()],
             ).unwrap();
             let old = Session::new(store.clone(), legacy.grant.id.clone(), Zeroizing::new(legacy.token));
-            assert!(old.connection().await.is_err());
+            assert_eq!(old.connection().await.unwrap()["connections"],json!([]));
             assert!(old.objects(&profile.id).await.is_err());
             assert!(old.describe(&profile.id, None, &index).await.is_err());
             assert!(old.read(&notes, 0).await.is_err());
@@ -514,7 +514,7 @@ async fn verify_meilisearch() {
         store.revoke_agent(&read_pairing.grant.id).unwrap();
         assert!(reader.read(&notes, 0).await.is_err());
         store.revoke_agent(&pairing.grant.id).unwrap();
-        assert!(session.connection().await.is_err());
+        assert_eq!(session.connection().await.unwrap()["connections"],json!([]));
         store.delete(&profile.id).unwrap();
         Ok::<(), String>(())
     }

@@ -22,6 +22,7 @@ const profile = search ? {
 } : { id: 'redis', name: '缓存巡检', readOnly: true, redisRevision: 'rev', redis: { host: 'localhost', port: 6379, database: 2 } };
 
 mockIPC(async (command, args) => {
+  if (command === 'configure_tray') return;
   if (command === 'list_profiles') return [profile];
   if (command === 'list_adapters') return vector ? [{id:'qdrant',label:'Qdrant'}] : search ? [{ id:'elasticsearch', label:'Elasticsearch' }] : [{ id:'redis', label:'Redis' }];
   if (command === 'load_preferences') return {revision:0, preferences:{...(await import('../src/preferences')).defaults, theme}};

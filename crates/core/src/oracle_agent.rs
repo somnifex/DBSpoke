@@ -54,7 +54,7 @@ pub(crate) async fn read(
         let attempt = || read_page(profile, scope, identity, request, offset, limit);
         match attempt().await {
             Err(Error::OracleSnapshotChanged) => {
-                // 新会话重新校验原授权，应用仍使用相同的只读事务与总时限。
+                // 重试在新会话的只读事务中复核原授权，两次尝试共享三秒总时限。
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 attempt().await
             }
@@ -221,9 +221,10 @@ async fn identity(db: &mut Connection, scope: &ObjectGrant, owner: &str) -> Resu
         .collect();
     if keys.is_empty()
         || keys.iter().any(|key| {
-            !columns
-                .iter()
-                .any(|field| &field[0] == key && scalar(&field[1]))
+            !scope.fields.contains(key)
+                || !columns
+                    .iter()
+                    .any(|field| &field[0] == key && scalar(&field[1]))
         })
     {
         return Err(invalid("Oracle 查询要求可读取的稳定主键"));

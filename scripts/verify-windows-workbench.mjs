@@ -41,9 +41,11 @@ const releaseConcurrency = process.argv[4] === '--release-concurrency';
 const releaseRetry = process.argv[4] === '--release-retry';
 const releaseApproval = releaseRetry || releaseRecovery || releaseConcurrency || process.argv[4] === '--release-approval';
 const releaseInspector = process.argv[4] === '--release-inspector';
-const releaseTest = releaseApproval || releaseGroup || releaseInspector;
+const releaseFiles = process.argv[4] === '--release-files';
+const releaseFirstUse = process.argv[4] === '--release-first-use';
+const releaseTest = releaseApproval || releaseGroup || releaseInspector || releaseFiles || releaseFirstUse;
 if (releaseTest) {
-  assert(!isolated && process.argv.length === 9 && rounds === 1, '请通过 Release 审批专项入口运行');
+  assert(!isolated && process.argv.length === 9 && rounds === 1, '请通过 Release 隔离验收入口运行');
   const allowed = new Set(['DBSPOKE_TEST_PLAYWRIGHT']);
   if (releaseInspector) {
     assert(lstatSync(process.env.DBSPOKE_TEST_INSPECTOR_WEB).isFile(), '缺少 Inspector Web 入口');
@@ -72,7 +74,7 @@ function checkTestProfiles() {
   assert.deepEqual(profiles.map(([name,path,ro]) => [name,realpathSync.native(path),ro]),
     names.map((name,index) => [name,join(root,name+'.db'),releaseInspector ? 1 : index]));
 }
-async function verifyReleasePair(firstLaunch) {
+async function verifyReleasePair(firstLaunch, samples) {
   for (const [file, expected] of [[program, process.argv[7]], [join(dirname(program),'dbspoke-mcp.exe'), process.argv[8]]]) {
     assert(lstatSync(file).isFile() && /^[a-f0-9]{64}$/i.test(expected));
     const hash = createHash('sha256');
@@ -83,6 +85,16 @@ async function verifyReleasePair(firstLaunch) {
   if (!firstLaunch) {
     assert(lstatSync(workspace).isFile() && realpathSync.native(workspace) === workspace);
     if (releaseConcurrency || releaseInspector) return checkTestProfiles();
+    if (releaseFirstUse) {
+      const profiles = read('SELECT name,path,read_only FROM profiles ORDER BY name');
+      assert.equal(profiles.length,2);
+      assert.equal(realpathSync.native(samples),samples);
+      assert.equal(dirname(samples),dirname(root));
+      assert(/^first-use-[a-z0-9_]+$/.test(basename(samples)));
+      assert.deepEqual(profiles.map(([name,path,ro])=>[name,realpathSync.native(path),ro]),
+        ['订单乙','订单甲'].map(name=>[name,join(samples,name+'.sqlite'),1]));
+      return;
+    }
     const profiles = read('SELECT name,path,read_only FROM profiles');
     assert.equal(profiles.length,111);
     for (const [name,path,readonly] of profiles) {
@@ -170,7 +182,7 @@ async function verifyFiles(page, app) {
   const shot = name => page.screenshot({path:join(root,name+'.png')});
   const choose = operation => {
     console.log('系统文件窗口', operation);
-    execFileSync('python', ['-X','utf8',resolve('scripts/verify-windows-files.py'),String(app.pid),operation],
+    execFileSync('python', ['-X','utf8',fileURLToPath(new URL('./verify-windows-files.py', import.meta.url)),String(app.pid),operation],
       {cwd:root,windowsHide:true,timeout:21000,encoding:'utf8'});
   };
   const sample = join(root,'sample.sqlite');
@@ -343,7 +355,7 @@ async function verifyMcp(page, app) {
     assert(await button(editor,'MCP 权限').isDisabled());
     await editor.locator('#connection-name').fill(name);
     await click(editor,'MCP 权限');
-    await access.getByRole('heading',{name,exact:true}).waitFor();
+    await access.getByRole('heading',{name:name+' · 精确授权',exact:true}).waitFor();
     await access.locator('form').waitFor();
     await selectKey('Alpha');
   }
@@ -512,7 +524,7 @@ async function verifyMcp(page, app) {
   if(guiFixture){
     const {verifyInspectorWeb}=await import('./verify-inspector-web.mjs');
     await verifyInspectorWeb(chromium,process.env.DBSPOKE_TEST_INSPECTOR_WEB,guiFixture.address,guiFixture.token);
-    assert.deepEqual(read('SELECT operation,succeeded,connection FROM agent_audit'), [['list_connections',1,DemoA]]);
+    assert.deepEqual(read('SELECT operation,succeeded,connection FROM agent_audit'), [['list_connections',1,null]]);
     // 同一把测试密钥继续用 HTTP 核验范围。图形客户端只执行上面的一次连接枚举。
     const {httpClient}=await import('./verify-first-use.mjs');
     const call = httpClient(guiFixture.address, guiFixture.token);
@@ -526,12 +538,11 @@ async function verifyMcp(page, app) {
     await call('read_records', {...request,fields:['note']}, 'denied');
     await call('read_records', {...request,connection:DemoB}, 'denied');
     checkRevoked = async () => {
-      await call('list_connections', {}, 'denied');
+      assert.deepEqual((await call('list_connections')).connections, []);
       await call('read_records', request, 'denied');
-      console.log('PASS 同一密钥 HTTP 仅可读 DemoA 的 orders.id，撤销后连接枚举与原请求均被拒绝');
+      console.log('PASS 同一密钥 HTTP 仅可读 DemoA 的 orders.id，撤销后连接列表为空且原读取请求被拒绝');
     };
   }
-  const alphaGrant = grants()[0];
   await selectKey('Bravo');
   await click(access,'查询数据');
   await choose();
@@ -542,6 +553,7 @@ async function verifyMcp(page, app) {
   assert.equal(grants().length,2);
   assert.equal(grants()[1].name,'Bravo');
   assert.equal(grants()[1].objects[0].fields.length,3);
+  const beforeRestriction = grants();
   await click(access,'查看结构');
   await click(access,'预览并应用');
   const affected = confirm.locator('details').filter({hasText:'受影响的密钥与连接'});
@@ -551,16 +563,14 @@ async function verifyMcp(page, app) {
   await click(confirm,'取消');
   assert(grants().every(g=>g.objects[0].query));
   await apply('将失去记录读取权限');
-  assert.deepEqual(grants()[0],alphaGrant);
-  assert.equal(grants()[1].objects[0].query,false);
+  assert.deepEqual(grants(),beforeRestriction);
   assert.equal(connectionRule('Bravo',DemoA),'structure');
   await click(access,'查询数据');
   await apply('不新增对象或字段授权');
-  assert.deepEqual(grants()[0],alphaGrant);
-  assert.equal(grants()[1].objects[0].query,false);
+  assert.deepEqual(grants(),beforeRestriction);
   assert.equal(connectionRule('Bravo',DemoA),'query');
   await back();
-  console.log('PASS 只读范围、按名确认、切换密钥、取消、独立收紧与放宽不恢复');
+  console.log('PASS 只读范围、按名确认、切换密钥、取消、临时收紧与放宽保留两把密钥的精确清单');
 
   // 从设置返回同一工作区，双向核对已保存的字段，而不是只检查策略上限。
   await click(page.locator('.titlebar'), '设置');
@@ -568,12 +578,12 @@ async function verifyMcp(page, app) {
   await ui.go('数据库权限');
   const tree = ui.area.locator('.mc-tree');
   await tree.getByText('DemoB', { exact:true }).click();
-  await ui.area.getByText('暂无已授权密钥', { exact:false }).waitFor();
+  await ui.area.getByText('暂无密钥配置精确清单', { exact:false }).waitFor();
   await tree.getByText('DemoA', { exact:true }).click();
   const rows = ui.area.locator('.mc-grant-row');
   await rows.nth(1).waitFor();
   assert.equal(await rows.count(),2);
-  for (const [key, count, level] of [['Alpha',1,'查询数据'],['Bravo',3,'查看结构']]) {
+  for (const [key, count, level] of [['Alpha',1,'查询数据'],['Bravo',3,'查询数据']]) {
     const row = rows.filter({hasText:key});
     await row.getByText(`1 个对象 · ${count} 个字段`, { exact:true }).waitFor();
     await row.locator('bdi').click();
@@ -598,23 +608,22 @@ async function verifyMcp(page, app) {
   await apply('只读查询');
   assert.equal(grants().length,3);
   await advanced();
-  await click(access,'代入默认');
+  await click(access,'代入精确配置');
   await apply('将失去记录读取权限');
   assert.equal(connectionRule('Alpha',DemoB),'structure');
   await back();
-  await ui.openSettings();
-  await click(settings,'禁止访问');
-  await click(confirm,'确认应用');
-  await settings.getByText('全局设置已保存').waitFor();
-  assert.equal(grants().length,3);
-  await ui.close();
   await open('DemoB');
   await advanced();
   await click(access,'跟随上级');
+  const beforeFollow = grants();
+  await apply('跟随上级');
+  assert.deepEqual(grants(),beforeFollow);
+  assert.equal(connectionRule('Alpha',DemoB),'follow');
+  await click(access,'禁止访问');
   await apply('对象授权将被撤销');
   assert.equal(grants().length,2);
   assert(grants().every(g=>g.id===DemoA));
-  assert.equal(connectionRule('Alpha',DemoB),'follow');
+  assert.equal(connectionRule('Alpha',DemoB),'deny');
   await back();
   await open('DemoA');
   const bravoGrant = grants().find(g => g.name === 'Bravo');
@@ -703,9 +712,12 @@ async function verifyMcp(page, app) {
   await click(confirm,'取消');
   assert.deepEqual(grants(),[temporary]);
   assert.equal(connectionRule('Alpha',DemoA),'query');
-  await apply('对象授权将被撤销');
+  await apply('将失去记录读取权限');
   assert.equal(connectionRule('Alpha',DemoA),'follow');
   assert.equal(connectionRule('Bravo',DemoA),'deny');
+  assert.deepEqual(grants(),[temporary]);
+  await click(access,'禁止访问');
+  await apply('对象授权将被撤销');
   assert.equal(grants().length,0);
   await back();
   console.log('PASS 双表只读、内置和附加敏感词、跨表排除、模板保留严格限制、取消与恢复跟随全局');
@@ -1307,13 +1319,15 @@ async function stress(page, app) {
   report('查询历史耗时', read('SELECT elapsed_ms FROM query_history').flat());
 }
 
-async function runDesktop(folder, verify) {
+async function runDesktop(folder, verify, samples) {
   if (releaseTest) {
     if (releaseGroup) assert(['scale-init','scale','scale-reads','scale-concurrent','scale-reopen','group-edit','group-rename'].includes(folder));
+    else if (releaseFiles) assert.equal(folder, 'webview');
+    else if (releaseFirstUse) assert(['webview','cleanup'].includes(folder));
     else if (releaseInspector) assert(['webview','reopen','disabled'].includes(folder));
-    else if (releaseConcurrency) assert(['http-write','policy-second'].includes(folder));
+    else if (releaseConcurrency) assert(['http-write','policy-second','cleanup'].includes(folder));
     else assert.equal(folder, 'http-write');
-    await verifyReleasePair(folder === 'http-write' || folder === 'scale-init' || folder === 'webview');
+    await verifyReleasePair(folder === 'http-write' || folder === 'scale-init' || folder === 'webview', samples);
   }
   const webview = join(root, folder);
   const app = spawn(program, [], { windowsHide: true, stdio: 'ignore', env: {
@@ -1412,11 +1426,65 @@ async function verifyGlobalWritePolicy() {
   console.log('PASS 全局禁写起始、逐次确认保存、三处取消与重启后策略和版本，密钥和授权均为空');
 }
 
-const files = process.env.DBSPOKE_TEST_FILES === '1';
+// 调试版、空工作区与合成库。只检查工作台会话，不创建密钥或启动 HTTP。
+async function verifyDesktopProof() {
+  const leases = () => read(`SELECT l.instance,l.session,l.checked FROM desktop_leases l
+    JOIN profiles p ON p.id=l.connection WHERE p.name='DemoA' AND NOT l.failed ORDER BY l.issued`);
+  async function observed(predicate, description, timeout = 12000) {
+    const until = performance.now() + timeout;
+    do {
+      const rows = leases();
+      if (predicate(rows)) return rows;
+      await sleep(100);
+    } while (performance.now() < until);
+    assert.fail(description);
+  }
+  const action = (page, name) => page.locator('button:visible').filter({hasText:new RegExp('^' + name + '$')});
+  async function selectDemo(page) {
+    await page.getByText('DemoA', {exact:true}).filter({visible:true}).first().click();
+    await action(page,'连接').waitFor();
+  }
+  async function connectDemo(page) {
+    await action(page,'连接').click();
+    await action(page,'断开').waitFor();
+  }
+  await runDesktop('proof-first', async first => {
+    await prepare(first);
+    assert.deepEqual(read("SELECT count(*) FROM profiles WHERE name='DemoA'"), [[1]]);
+    assert.deepEqual(read('SELECT count(*) FROM desktop_leases'), [[0]], '测试和保存不能发布在线证明');
+    await selectDemo(first);
+    assert.deepEqual(leases(), [], '仅选择连接不能发布在线证明');
+    await connectDemo(first);
+    const [[instance, session, checked]] = await observed(rows => rows.length===1, '首次连接未发布证明');
+    await observed(rows => rows.length===1 && rows[0][0]===instance && rows[0][1]===session && rows[0][2]>checked,
+      '原会话未在证明到期前通过健康检查续期', 15000);
+    console.log('PASS 测试、保存和选择不发布证明，主动连接后原会话续期');
+    await runDesktop('proof-second', async second => {
+      await selectDemo(second);
+      await connectDemo(second);
+      const pair = await observed(rows => rows.length===2, '两个窗口没有各自发布证明');
+      const peer = pair.find(row => row[0]!==instance);
+      assert(peer && peer[1]!==session, '不同窗口不应共享会话');
+      await action(first,'断开').click();
+      await observed(rows => rows.length===1 && rows[0][1]===peer[1], '断开本窗口后应仅保留另一会话');
+      await connectDemo(first);
+      const renewed = await observed(rows => rows.length===2 && rows.some(row => row[0]===instance && row[1]!==session), '重连复用了原会话');
+      assert(renewed.some(row => row[1]===peer[1]), '重连不能替换另一窗口的证明');
+      console.log('PASS 同库双窗口独立，单窗断开不影响另一窗口，重连签发新会话');
+    });
+    await observed(rows => rows.length===1 && rows[0][0]===instance && rows[0][1]!==session, '退出第二个窗口后仍有旧证明');
+    await action(first,'断开').click();
+    await observed(rows => rows.length===0, '最后一个窗口断开后仍有证明');
+    assert.deepEqual(read('SELECT count(*) FROM agent_clients'), [[0]]);
+  });
+  console.log('PASS 窗口退出清理、最后断开和空密钥状态');
+}
+
+const files = releaseFiles || process.env.DBSPOKE_TEST_FILES === '1';
 const globalWriteCheck = process.env.DBSPOKE_TEST_GLOBAL_WRITE === '1';
 const rerunQuery = process.env.DBSPOKE_TEST_RERUN === '1';
 const mcp = releaseInspector || process.env.DBSPOKE_TEST_MCP === '1';
-const firstUse = process.env.DBSPOKE_TEST_FIRST_USE === '1';
+const firstUse = releaseFirstUse || process.env.DBSPOKE_TEST_FIRST_USE === '1';
 const permissionRetry = releaseRetry || process.env.DBSPOKE_TEST_PERMISSION_RETRY === '1';
 assert(!permissionRetry || process.env.DBSPOKE_TEST_INFLIGHT !== '1', '读取重试与并发撤权请分开验证');
 const writeCheck = releaseApproval || permissionRetry || process.env.DBSPOKE_TEST_HTTP_WRITE === '1';
@@ -1429,7 +1497,11 @@ assert(!rerunQuery || !(files || mcp || writeCheck || firstUse || refresh || gro
 assert([files, mcp, writeCheck, firstUse, refresh, groupScale, control].filter(Boolean).length <= 1, '文件、MCP、写入、首次使用、连接刷新、分组规模和内存对照请分别运行');
 assert(!checkUia || !(files || firstUse || refresh || groupScale || control), '系统辅助说明检查只支持多标签和 MCP 模式');
 assert(!checkUia || existsSync(uia), '请先用 Windows SDK 编译 scripts/verify-windows-uia.cpp');
-if (globalWriteCheck) {
+if (process.env.DBSPOKE_TEST_DESKTOP_PROOF === '1') {
+  assert(!(releaseTest || globalWriteCheck || files || mcp || writeCheck || firstUse || refresh || groupScale || control || rerunQuery || checkUia || checkMarkers || checkMemory || largeSqlCatalog),
+    '桌面在线证明检查只支持独立调试模式');
+  await verifyDesktopProof();
+} else if (globalWriteCheck) {
   assert(!(files || mcp || writeCheck || firstUse || refresh || groupScale || control || rerunQuery || checkUia || checkMarkers || checkMemory),
     '全局写入策略重启检查需要单独运行');
   await verifyGlobalWritePolicy();
@@ -1461,7 +1533,10 @@ async function withKeyCleanup(verify) {
   try { await verify(); } catch (error) { failure = error; }
   try {
     if (existsSync(workspace) && read('SELECT count(*) FROM agent_clients')[0][0]) {
-      if (releaseApproval) throw Error('安装版写入验收中断，请在本轮隔离工作区核对 WriteTest 撤销状态');
+      // 并发读取专项无写入请求。重开前仍须通过双摘要、映射和两库路径校验。
+      if (releaseApproval && !(releaseConcurrency && read('SELECT count(*) FROM agent_write_requests')[0][0] === 0)) {
+        throw Error('安装版写入验收中断，请在本轮隔离工作区核对 WriteTest 撤销状态');
+      }
       await runDesktop(releaseGroup ? 'scale-reopen' : releaseInspector ? 'disabled' : 'cleanup', finishKeyTest);
     }
   } catch (cleanup) {

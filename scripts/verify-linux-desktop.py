@@ -671,7 +671,7 @@ def first_boot(version, program="/usr/bin/dbspoke"):
         item(version)
         click("完成")
         assert read("pragma application_id") == [(0x44425350,)]
-        assert read("pragma user_version") == [(1,)]
+        assert read("pragma user_version") == [(2,)]
         assert read("select count(*) from profiles") == [(0,)]
         print("PASS 空白首版工作区与版本", version)
         click("查询历史")
@@ -1269,7 +1269,7 @@ def check_write_decisions(call, connection, *, timed=False, restore_confirmation
             assert affected is None, "未执行的请求不应报告影响行数"
 
     def status(request, expected):
-        receipt = call("write_request_status", {"request_id": request["requestId"]})
+        receipt = call("write_request_status", {"requestId": request["requestId"]})
         check_receipt(receipt, request, expected)
 
     def repeat(request, expected):
@@ -1320,7 +1320,7 @@ def check_write_decisions(call, connection, *, timed=False, restore_confirmation
     canceled = pending("canceled-note")
     click("此连接默认允许…")
     expect_button_focus("取消")
-    result = call("cancel_write_request", {"request_id": canceled["requestId"]})
+    result = call("cancel_write_request", {"requestId": canceled["requestId"]})
     check_receipt(result, canceled, "canceled")
     wait(lambda: not find("确认默认允许", "button"), "客户端取消后应关闭二次确认")
     repeat(canceled, "canceled")

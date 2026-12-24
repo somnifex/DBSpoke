@@ -49,11 +49,13 @@ function subscribe(listener: () => void) {
   if (listeners.size === 1) {
     void refresh();
     timer = window.setInterval(refresh, 1200);
+    window.addEventListener('focus', refresh);
   }
   return () => {
     listeners.delete(listener);
     if (listeners.size) return;
     window.clearInterval(timer);
+    window.removeEventListener('focus', refresh);
     ++version;
     reading = false;
     snapshot = initial;

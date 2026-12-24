@@ -46,8 +46,11 @@
 /* 设置 */
 .settings .check { cursor: pointer; min-height: 30px; }
 .settings .changed-count { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 2ch; text-align: center; }
+.settings fieldset h3 { margin: 18px 0 0; font-size: max(12px, .92em); color: var(--muted); font-weight: 600; }
+.settings fieldset h3:first-child { margin-top: 14px; }
 .settings .preference { min-height: 58px; padding-block: 12px; }
-.settings .preference > label { line-height: 1.5; cursor: pointer; }
+.settings .preference > label { line-height: 1.5; cursor: pointer; overflow-wrap: anywhere; }
+.settings .preference:has(> input:disabled) > label, .settings .preference input[type=checkbox]:disabled { color: var(--muted); cursor: default; }
 .settings .preference > label small { margin-top: 1px; }
 .settings .preference-category { color: var(--muted); font-size: .9em; font-weight: 400; margin-right: 12px; }
 .settings .preference select { width: 11em; max-width: 46%; font-variant-numeric: tabular-nums; }

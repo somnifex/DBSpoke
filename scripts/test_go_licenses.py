@@ -31,6 +31,64 @@ class RustLicenseTest(unittest.TestCase):
                             verifier['check_rust_licenses'](report)
 
 
+class NsisPluginsTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.package = self.root / 'package'
+        self.plugins = self.package / '$PLUGINSDIR'
+        self.plugins.mkdir(parents=True)
+        artwork = self.root / 'src-tauri/installer'
+        artwork.mkdir(parents=True)
+        for name, source in [('modern-header.bmp', 'header.bmp'), ('modern-wizard.bmp', 'sidebar.bmp')]:
+            (artwork / source).write_bytes(source.encode())
+            (self.plugins / name).write_bytes(source.encode())
+        self.entries = []
+        for name in ['nsDialogs.dll', 'NSISdl.dll', 'nsis_tauri_utils.dll', 'StartMenu.dll', 'System.dll']:
+            (self.plugins / name).write_bytes(name.encode())
+            self.entries.append(f'SHA-256  {hashlib.sha256(name.encode()).hexdigest()}  {name}')
+        self.source = self.root / 'scripts/nsis-3.13-NOTICES.txt'
+        self.notice = self.package / 'licenses' / self.source.name
+        for path in (self.source, self.notice):
+            path.parent.mkdir()
+            path.write_text('\n'.join(self.entries), encoding='utf-8')
+
+    def check(self):
+        check = verifier['check_nsis_plugins']
+        with patch.dict(check.__globals__, ROOT=self.root):
+            check(self.package)
+
+    def test_plugin_and_image_inventory(self):
+        self.check()
+        for name, replacement in [('extra.dll', b'extra'), ('System.dll', None),
+                                  ('nsis_tauri_utils.dll', b'changed'), ('modern-header.bmp', b'changed')]:
+            with self.subTest(name=name):
+                path = self.plugins / name
+                before = path.read_bytes() if path.exists() else None
+                if replacement is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(replacement)
+                with self.assertRaisesRegex(SystemExit, name):
+                    self.check()
+                if before is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(before)
+
+    def test_incomplete_or_substituted_notice(self):
+        self.notice.write_bytes(self.source.read_bytes() + b'changed')
+        with self.assertRaisesRegex(SystemExit, '许可声明'):
+            self.check()
+        # 即使声明和实际插件同时漏掉同一项也必须拒绝。
+        (self.plugins / 'System.dll').unlink()
+        for path in (self.source, self.notice):
+            path.write_text('\n'.join(self.entries[:-1]), encoding='utf-8')
+        with self.assertRaisesRegex(SystemExit, '插件摘要清单'):
+            self.check()
+
+
 class ResourceInventoryTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

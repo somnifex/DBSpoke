@@ -29,6 +29,19 @@ const profiles = ['A', 'B'].map(id => ({ id, groupId:null, name: id + ' · 数�
     database: '工作台超长目标名称'.repeat(10), influx: { version: '2' } } : null }));
 const grant = { writeGrants:[], source:'connection', configured:'query', ceiling:'query', write:'disabled', id: 'client', client:'client', name: '测试客户端', connection: 'A', objects: [{name: 'orders', fields: ['id'], query: false}] };
 const rules = {revision:1,settings:{ceiling:'query',defaultAccess:'structure',overrides:{},paused:false}};
+const globalRule = {client:null, kind:'global', id:'', visible:{mode:'all',groups:[],connections:[]}, operate:{mode:'all',groups:[],connections:[]}, read:'off',deny:false,byName:false,futureFields:false};
+let dynamicRules = [globalRule], pendingTarget=true, failRules=false;
+function dynamicSnapshot(items, pending) {
+  const decisions = !issued ? [] : profiles.map(p=>{
+    const hidden=items.some(r=>r.kind==='connection' && r.id===p.id && r.deny);
+    const isolated=p.id==='B' && pending;
+    const accessible=grants.some(g=>g.connection===p.id) && !pausedClient && !rules.settings.paused;
+    const visible=!hidden && !isolated && (accessible || items.find(r=>r.kind==='global').read==='list') && !rules.settings.paused && !pausedClient;
+    return {client:grant.client,connection:p.id,read:accessible?'query':visible?'list':'off',visible,connected:false,unknown:p.id==='A',
+      source:accessible?'精确授权':'全局',reason:isolated?'目标待确认':hidden?'明确隐藏':'',verified:false};
+  });
+  return structuredClone({revision:rules.revision,rules:items,decisions});
+}
 const calls = [];
 let listFailure = false;
 let agentLoadFailure = true;
@@ -93,6 +106,9 @@ mockIPC(async (cmd, args) => {
     case 'close_query_tab':
       if (deferRollback) return new Promise(resolve => { finishRollback=resolve; });
       if (failRollback) throw Error('回滚结果未知'); return;
+    case 'desktop_status': return 'disconnected';
+    case 'startup_status': return {registered:false,enabled:false,notice:null};
+    case 'configure_tray': case 'background_window': case 'restore_window': return;
     case 'plugin:window|destroy': return;
     case 'agent_endpoint': return 'C:/test/dbspoke-mcp.exe';
     case 'agent_http_status':
@@ -103,7 +119,19 @@ mockIPC(async (cmd, args) => {
       const port = args.port || 18765;
       return {enabled:args.enabled,running:args.enabled,port,endpoint:args.enabled?`http://127.0.0.1:${port}/mcp`:null,error:null,checked:false};
     }
-    case 'agent_policy': return structuredClone(rules);
+    case 'agent_rules':
+      if(failRules) throw Error('判定暂不可用');
+      return dynamicSnapshot(dynamicRules,pendingTarget);
+    case 'change_agent_rule': {
+      const {rule,revision,apply}=args;
+      if (revision!==rules.revision) throw Error('权限或目标已变化，请刷新后重新预览');
+      const items=dynamicRules.filter(r=>r.client!==rule.client || r.kind!==rule.kind || r.id!==rule.id);
+      items.push({...rule,confirmTarget:false});
+      const pending=pendingTarget && !rule.confirmTarget;
+      if (apply) {dynamicRules=items;pendingTarget=pending;rules.revision++;}
+      return dynamicSnapshot(items,pending);
+    }
+    case 'agent_policy': return structuredClone({...rules,stateRevision:rules.revision});
     case 'agent_scope_policy': {
       const {client,scopeType,scopeId}=args;
       const parentSettings={...rules.settings,write:rules.settings.write??'confirm',overrides:{...rules.settings.overrides}};
@@ -473,6 +501,53 @@ async function checkMcpCopy(key) {
 }
 const nav = {keys:'.mc-nav button:nth-of-type(1)',connections:'.mc-nav button:nth-of-type(2)',
   activity:'.mc-nav button:nth-of-type(4)',settings:'.mc-nav button:nth-of-type(5)'};
+async function checkDynamicRules() {
+  const confirm='.confirm-action button.danger', apply='.mc-rule-form + footer .primary';
+  const global='[data-rules=global]', visible='[aria-label="可见范围"]', operate='[aria-label="操作范围"]', read='[aria-label="读取预设"]';
+  const last=()=>calls.filter(([cmd])=>cmd==='change_agent_rule').at(-1)[1];
+  const theme=document.documentElement.dataset.theme;
+  document.documentElement.dataset.theme=innerWidth<900?'dark':'light';
+  await click(global);
+  assert(find(read).value==='off' && find(visible).value==='all' && find(operate).value==='all','全局规则初始状态错误');
+  await set(find(operate),'connected');await set(find(read),'list');await click(apply);
+  assert(!last().apply && !grants.length && find('.confirm-action').textContent.includes('生产环境') && document.activeElement.textContent==='取消','动态预览缺少生产环境提醒或提前应用');
+  rules.revision++;await click(confirm);
+  assert(find('.mc-rule-form [role=alert]') && find(read).value==='list' && find(operate).value==='connected','过期提交仍成功或丢失草稿');
+  failRules=true;await click('.mc-rule-form [role=alert] button');await click(confirm);
+  assert(find(read)?.value==='list','重读失败时丢失动态草稿');failRules=false;
+  await click('.mc-rule-form [role=alert] button');await click(confirm);await click(global);
+  await set(find(read),'list');await set(find(operate),'connected');await click(apply);await click(confirm);
+  assert(last().apply && last().rule.client===null && last().rule.kind==='global' && !grants.length,'动态默认误生成精确授权');
+  await click(nav.keys);await click('.mc-name');
+  assert(find('.mc-decisions').textContent.includes('桌面状态未知') && find('.mc-decisions').textContent.includes('目标待确认'),'未知桌面状态误报离线或未提示隔离');
+  await click('.mc-decisions button[aria-pressed]');
+  assert(find('.mc-decisions').textContent.includes('A · 数据源') && !find('.mc-decisions').textContent.includes('B · 数据源'),'模拟密钥显示了隔离目标');
+  await click('.mc-decisions button[aria-pressed]');await click('[data-rules=key]');
+  await set(find(visible),'selected');assert(find(apply).disabled,'空选择仍允许应用');
+  await click('.mc-rule-picks input');await set(find(read),'query');
+  const fields=find('.mc-rule-form');
+  assert(fields.scrollWidth<=fields.clientWidth && !find('.mc-rule-form > .check input').checked,'规则表单横向溢出或按名称风险被自动确认');
+  await click('.mc-rule-form > .check input');await click(apply);
+  assert(last().rule.kind==='key' && last().rule.visible.groups[0]==='team' && last().rule.operate===null && last().rule.byName && !last().rule.futureFields,'分组选择或字段确认与草稿不符');
+  await escape();await escape();await click(confirm);
+  await click('[data-connection-rule=B]');await click('.mc-rule-form > .check input');await click('.mc-rule-form button.bordered');await click(apply);
+  assert(last().rule.client===grant.client && last().rule.id==='B' && last().rule.deny && !last().rule.read,'恢复跟随解除了密钥隐藏');
+  await escape();await escape();await click(confirm);
+  await click(nav.connections);await click('.mc-tree [title="B · 数据源"]');await click('[data-rules=resource]');
+  await click('.mc-rule-form .mcp-risk input');await click(apply);
+  assert(find('.mc-rule-form').textContent.includes('B.db') && last().rule.confirmTarget && last().rule.client===null && pendingTarget,'目标预览未展示实际地址或已修改隔离状态');await click(confirm);
+  assert(!pendingTarget && find('.mc-decisions').textContent.includes(grant.name),'目标确认后资源反查失败');
+  await click('[data-rules=resource]');await click('.mc-rule-form .check input');await click(apply);
+  assert(last().rule.deny && last().rule.client===null && last().rule.kind==='connection' && !last().rule.read && !last().apply,'资源否决误绑定密钥或提前保存');
+  await click(confirm);assert(find('.mc-rule-summary').textContent.includes('已禁用'),'未显示资源禁用');
+  await click('[data-rules=resource]');await click('.mc-rule-form .check input');await click(apply);await click(confirm);
+  await click('.mc-heading .access-choices button:last-child');await set(find('[aria-label="分组权限密钥"]'),grant.client);
+  await click('[data-rules=group]');await set(find(operate),'none');await click(apply);
+  assert(last().rule.kind==='group' && last().rule.client===grant.client && last().rule.id==='team' && last().rule.operate.mode==='none','分组与密钥未隔离');
+  await escape();await escape();await click(confirm);
+  await click(nav.settings);await click(global);await set(find(read),'off');await set(find(operate),'all');await click(apply);await click(confirm);
+  document.documentElement.dataset.theme=theme;
+}
 async function checkMcpDrafts() {
   const port = '[aria-label="本机端口"]', terms = '[aria-label="附加高风险词"]';
   const confirm = '.confirm-action button.danger';
@@ -680,19 +755,15 @@ async function check() {
   await click('.mc-tabs button:nth-child(2)');
   await checkMcpCopy(find(keyField));
   await click('.mc-config .mc-heading button');
-  assert(find('.mc-config').textContent.includes('本机密钥认证通过') && find('.mc-config').textContent.includes('0 个可用') && find('.mc-config').textContent.includes('暂无成功记录'),'诊断混淆身份、授权与调用');
+  assert(find('.mc-config').textContent.includes('本机密钥认证通过') && find('.mc-config').textContent.includes('0 个可见') && find('.mc-config').textContent.includes('暂无成功记录'),'诊断混淆身份、授权与调用');
   await click('.mc-config .access-choices button:last-child');
   assert(find('[aria-label="环境变量"]').value==='DBSPOKE_AGENT_TOKEN' && !find('.mc-config pre').textContent.includes('test-only'),'stdio 模板错误');
   await click(nav.settings);
-  rules.revision++;await click('[data-default=query]');
-  assert(find('.mcp-settings [role=alert]') && rules.settings.defaultAccess==='structure','过期全局规则仍生效');
-  await click('.mcp-settings [role=alert] button');await click('[data-default=query]');
-  assert(find(approve) && rules.settings.defaultAccess==='structure','默认权限未预览');await click(approve);
-  assert(rules.settings.defaultAccess==='query' && !grants.length,'默认权限自动授权');
+  await checkDynamicRules();
   await checkMcpDrafts();
   const keySummary=()=>find('.mc-meta [role=status]')?.textContent;
   await click(nav.keys);await click('.mc-name');
-  assert(keySummary()==='本地授权有效 0 / 0 个连接','新密钥的授权数量未提供可读状态');
+  assert(keySummary()==='已保存 0 个连接的精确清单','新密钥的授权数量未提供可读状态');
   const pickConnection=async id=>{
     await click('.mc-content .primary');
     await set(find('[aria-label="搜索授权连接"]'),id+' · 数据源');
@@ -735,9 +806,10 @@ async function check() {
   assert(count('pair_agent')===1 && find('.confirm-action').textContent.includes('原范围'),'替换授权未预览');await click(approve);
   const replacement=calls.filter(([name])=>name==='pair_agent').at(-1)[1].options;
   assert(replacement.replace===grant.id && replacement.generation===1 && grants[0].objects[0].fields.length===2,'替换授权丢失版本或字段');
-  rules.settings.write='allow';
+  // 精确清单的写入确认测试独立于动态读取预设。
+  rules.settings.defaultAccess='query';rules.settings.write='allow';
   await escape();
-  assert(keySummary()==='本地授权有效 1 / 1 个连接','首库授权后有效计数未更新');
+  assert(keySummary()==='已保存 1 个连接的精确清单','首库授权后有效计数未更新');
   await click(nav.connections);await click('.mc-tree [title="A · 数据源"]');
   assert(find('.mc-grant-row').textContent.includes(grant.name),'反查密钥错误');
   await click('.mc-grant-row button');
@@ -746,8 +818,8 @@ async function check() {
   await pickConnection('B');
   await wait(()=>find('#agent-heading')?.textContent.includes('B · 数据源') && find('.agent-dialog fieldset:enabled') && find(preview),'未进入第二个连接的权限编辑');
   assert(count('pair_agent')===2 && grants.length===1,'导航改变了已有授权');
-  await click('.grant-limits summary');await click('[data-rule=copy]');await click('.agent-mode button:last-child');
-  assert(find('[data-rule=query][aria-pressed=true]') && !find('[data-rule=follow][aria-pressed=true]') && find('[aria-label="本连接写入确认方式"]').value==='allow','代入默认未完整复制上级读取与写入配置');
+  await click('.grant-limits summary');await click('[data-rule=query]');await click('.agent-mode button:last-child');
+  assert(find('[data-rule=query][aria-pressed=true]') && !find('[data-rule=follow][aria-pressed=true]') && find('[aria-label="本连接写入确认方式"]').value==='allow','精确读取设置错误或丢失独立写入策略');
   await click('.agent-mode button:first-child');await chooseObject();await click('[data-fields=read]');assert(document.querySelectorAll('.agent-columns input:checked').length===2,'一键只读未选中当前对象可读字段');
   await click(preview);await click(approve);
   const confirmAllow = async () => {
@@ -798,7 +870,7 @@ async function check() {
   const independentBefore=JSON.stringify([...scopePolicies]);
   assert(policySources(),'策略来源误计');
   await click(nav.settings);await click('.mcp-management .mcp-help summary');
-  assert(find('.mcp-settings').innerText.includes('本地授权有效 1 个连接 · 全局强制禁止 1 个 · 全局例外 2 个'),'授权概览误计');
+  assert(find('.mcp-settings').innerText.includes('权限快照：1 个连接可见 · 全局例外 2 个'),'授权概览误计');
   await click('.restore-list label:last-child input');await click('.restore-selected');
   assert(find('.confirm-action').innerText.includes('B · 数据源') && !find('.confirm-action details:first-child').innerText.includes('A · 数据源'),'所选恢复包含其他连接');
   await click(approve);assert(rules.settings.overrides.A==='query' && !rules.settings.overrides.B,'所选恢复影响其他连接');
@@ -807,7 +879,7 @@ async function check() {
   await click(approve);assert(!Object.keys(rules.settings.overrides).length && grants.length===1 && JSON.stringify([...scopePolicies])===independentBefore,'清除全局例外影响了密钥的独立配置或授权');
   await click('.mcp-more .pause-all');
   assert(find('.confirm-action').textContent.includes('orders') && !rules.settings.paused,'暂停未预览');await click(approve);
-  assert(find('.mcp-key-summary').textContent.includes('本地授权有效 0 个连接'),'暂停时仍把已保存授权计为可用');
+  assert(find('.mcp-key-summary').textContent.includes('权限快照：0 个连接可见'),'暂停时仍把已保存授权计为可用');
   await click('.mcp-more .pause-all');assert(find('.confirm-action').innerText.includes('生产环境'),'恢复时未提示生产连接');await escape();await click(mcp);
   await openRules('A');assert(!find('.agent-columns') && find(preview).disabled && find('.agent-dialog').innerText.includes('已暂停'),'暂停时允许添加授权');
   await click('.agent-dialog .dialog-footer .danger');await click(approve);assert(!grants.length && count('revoke_agent')===1,'暂停后无法撤销');
@@ -882,11 +954,25 @@ async function check() {
   transaction = true;
   editor().dispatch({changes:{from:0, insert:'BEGIN'}}); await tick();
   await click('.query-toolbar .primary');
-  await requestExit();
+  if ((await import('../src/api')).windowsDesktop) {
+    await click('[aria-label="设置"]');
+    await set(find('#pref-closeBehavior'),'tray');
+    await escape();
+    await requestExit();
+    assert(find('.confirm-action')?.textContent.includes('锁'), '后台隐藏未提示事务锁');
+    await escape();
+    assert(!count('background_window'), '取消仍然隐藏');
+    await requestExit(); await click('.confirm-action button.danger');
+    assert(count('background_window')===1 && !count('close_query_tab') && !count('plugin:window|destroy'), '隐藏时丢失事务或窗口');
+    await emit('desktop-action','exit'); await tick();
+  } else await requestExit();
   assert(find('.confirm-action')?.textContent.includes('需回滚'), '退出遗漏未提交事务');
   await click('.confirm-action button.danger');
   assert(count('close_query_tab') === 1 && !count('plugin:window|destroy') && find('.workspace-notice')?.textContent.includes('回滚结果未知'), '回滚失败后错误退出');
   failRollback = false;
+  if ((await import('../src/api')).windowsDesktop) {
+    await click('[aria-label="设置"]'); await set(find('#pref-closeBehavior'),'exit'); await escape();
+  }
   await click('.query-toolbar .primary'); deferRollback = true;
   await click('.tab.selected button:last-child'); await click('.confirm-action button.danger');
   await wait(() => finishRollback, '未开始异步回滚');
@@ -897,7 +983,7 @@ async function check() {
   editor().dispatch({changes:{from:0, insert:'BEGIN'}}); await tick();
   await click('.query-toolbar .primary'); await requestExit(); await click('.confirm-action button.danger');
   assert(count('close_query_tab') === 3 && count('plugin:window|destroy') === 1, '退出未等待回滚');
-  find('#result').textContent = `PASS 工作台入口 01–07、密钥复制失败与重试、多连接与暂停、授权返回时换址改名与删除、输入法、执行键连发、取消退出与另存、分页、脱敏诊断、结果状态恢复、异步导出与回滚 ${innerWidth}×${innerHeight} ${timings.join('，')}`;
+  find('#result').textContent = `PASS 动态规则、模拟、双向管理与过期草稿，工作台入口 01–07、密钥复制失败与重试、多连接与暂停、授权返回时换址改名与删除、输入法、执行键连发、取消退出与另存、分页、脱敏诊断、结果状态恢复、异步导出与回滚 ${innerWidth}×${innerHeight} ${timings.join('，')}`;
 }
 check().catch(error => {
   const grid = find('.result-grid');

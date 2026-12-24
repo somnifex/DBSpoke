@@ -1,6 +1,6 @@
--- 桌面端在独占初始化事务内运行。DBSP 标记和版本一起识别正式工作区。
+-- 桌面端在 IMMEDIATE 事务内复查空库后执行初始化。DBSP 标记和版本共同识别正式工作区。
 PRAGMA application_id = 0x44425350;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 
 CREATE TABLE profiles (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL, read_only INTEGER NOT NULL,
@@ -85,9 +85,9 @@ CREATE TABLE agent_http (
 );
 INSERT INTO agent_http VALUES(1,0,0);
 CREATE TABLE agent_write_requests (
-    id TEXT PRIMARY KEY, client TEXT NOT NULL REFERENCES agent_clients(id) ON DELETE CASCADE,
-    connection TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
-    session TEXT NOT NULL, request_hash TEXT NOT NULL, target TEXT NOT NULL,
+    id TEXT PRIMARY KEY, client TEXT NOT NULL,
+    connection TEXT NOT NULL, session TEXT NOT NULL,
+    request_hash TEXT NOT NULL, target TEXT NOT NULL, permit TEXT NOT NULL DEFAULT '', lease_id TEXT,
     generation INTEGER NOT NULL, policy_revision INTEGER NOT NULL,
     scope_hash TEXT NOT NULL, payload TEXT CHECK(payload IS NULL OR json_valid(payload)),
     state TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT (unixepoch()),

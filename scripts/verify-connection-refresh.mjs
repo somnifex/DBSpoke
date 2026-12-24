@@ -208,7 +208,7 @@ export async function verifyConnectionRefresh({ runDesktop, read, button, root }
     await click(confirm(page), '确认应用');
     await access.locator('.connection-feedback [role=alert]').filter({ hasText: /已变化|已变更|已修改/ }).waitFor();
     assert.deepEqual(state(), [1, 1, 1, 0]);
-    await call('list_connections', {}, 'denied');
+    assert.deepEqual((await call('list_connections')).connections, []);
     await click(access, '重新读取');
     await click(confirm(page), '取消');
     assert(await access.getByLabel('id', { exact: true }).isChecked());

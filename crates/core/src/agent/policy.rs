@@ -461,20 +461,31 @@ impl Store {
         let revision = current_revision + 1;
         tx.execute(
             "INSERT INTO agent_scope_policies(client,scope_type,scope_id,settings,follows_parent,parent_revision,revision) VALUES(?,?,?,?,?,?,?) ON CONFLICT(client,scope_type,scope_id) DO UPDATE SET settings=excluded.settings,follows_parent=excluded.follows_parent,parent_revision=excluded.parent_revision,revision=excluded.revision",
-            params![client, scope_type, scope_id, serde_json::to_string(settings)?, update.follows_parent, parent_revision, revision],
+            params![client, scope_type, scope_id, if update.follows_parent {"{}".to_owned()} else {serde_json::to_string(settings)?}, update.follows_parent, parent_revision, revision],
         )?;
-        if changed {
-            let global = policy(tx)?.settings;
-            Store::reconcile_scope_grants(tx, client, scope_type, scope_id, &global)?;
-            if bump_generation {
-                tx.execute(
-                    "UPDATE agent_clients SET generation=generation+1 WHERE id=?",
-                    [client],
-                )?;
-            }
-            tx.execute("UPDATE agent_policy SET revision=revision+1 WHERE id=1", [])?;
-            tx.execute("INSERT INTO agent_changes(client,connection,operation) VALUES(?,?, '修改分层授权规则')", params![client, (scope_type == "connection").then_some(scope_id)])?;
+        // 只有用户对具体连接明确选择“禁止访问”才撤销精确清单。
+        // 继承、移动分组和临时上限只作用于运行时，不改写对象、字段和写入动作。
+        if scope_type == "connection"
+            && !update.follows_parent
+            && update.settings.default_access == Access::Deny
+        {
+            tx.execute(
+                "DELETE FROM agent_grants WHERE client=? AND connection=?",
+                params![client, scope_id],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO agent_revocations(client,connection) VALUES(?,?)",
+                params![client, scope_id],
+            )?;
         }
+        if bump_generation {
+            tx.execute(
+                "UPDATE agent_clients SET generation=generation+1 WHERE id=?",
+                [client],
+            )?;
+        }
+        tx.execute("UPDATE agent_policy SET revision=revision+1 WHERE id=1", [])?;
+        tx.execute("INSERT INTO agent_changes(client,connection,operation) VALUES(?,?, '修改分层授权规则')", params![client, (scope_type == "connection").then_some(scope_id)])?;
         Ok(revision)
     }
 
@@ -619,64 +630,6 @@ impl Store {
         Ok(changes)
     }
 
-    pub(crate) fn reconcile_scope_grants(
-        tx: &rusqlite::Transaction<'_>,
-        client: &str,
-        scope_type: &str,
-        scope_id: &str,
-        global: &Policy,
-    ) -> Result<()> {
-        // 临时暂停只影响调用。按配置本身判断哪些授权需要永久收紧。
-        let mut configured = global.clone();
-        configured.paused = false;
-        let query = if scope_type == "group" {
-            "SELECT g.id,g.connection,g.scope FROM agent_grants g JOIN profiles p ON p.id=g.connection WHERE g.client=? AND p.group_id=?"
-        } else {
-            "SELECT id,connection,scope FROM agent_grants WHERE client=? AND connection=?"
-        };
-        let grants = {
-            let mut stmt = tx.prepare(query)?;
-            stmt.query_map(params![client, scope_id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        for (id, connection, raw) in grants {
-            let level = Self::effective_scope_access(tx, client, &connection, &configured)?;
-            if level == Access::Deny {
-                tx.execute("DELETE FROM agent_grants WHERE id=?", [&id])?;
-                continue;
-            }
-            let effective = Self::effective_scope_policy(tx, client, &connection, &configured)?;
-            if level == Access::Structure || effective.write == super::write::WritePolicy::Disabled
-            {
-                let mut scope: StoredScope = serde_json::from_str(&raw)?;
-                let mut changed = false;
-                for object in &mut scope.objects {
-                    if level == Access::Structure && object.query {
-                        object.query = false;
-                        changed = true;
-                    }
-                }
-                if !scope.write_grants.is_empty() {
-                    scope.write_grants.clear();
-                    changed = true;
-                }
-                if changed {
-                    tx.execute(
-                        "UPDATE agent_grants SET scope=? WHERE id=?",
-                        params![serde_json::to_string(&scope)?, id],
-                    )?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn profile_group_changed_in_tx(
         tx: &rusqlite::Transaction<'_>,
         connection: &str,
@@ -693,9 +646,7 @@ impl Store {
         if clients.is_empty() {
             return Ok(());
         }
-        let global = policy(tx)?.settings;
         for client in clients {
-            Self::reconcile_scope_grants(tx, &client, "connection", connection, &global)?;
             tx.execute(
                 "UPDATE agent_clients SET generation=generation+1 WHERE id=?",
                 [&client],
@@ -781,57 +732,14 @@ impl Store {
         Ok((effective, source))
     }
 
-    pub(crate) fn initialize_connection_scope_in_tx(
-        tx: &rusqlite::Transaction<'_>,
-        client: &str,
-        connection: &str,
-    ) -> Result<()> {
-        let (settings, parent_revision, _) =
-            Self::parent_scope_policy(tx, client, "connection", connection)?;
-        tx.execute(
-            "INSERT INTO agent_scope_policies(client,scope_type,scope_id,settings,follows_parent,parent_revision) VALUES(?,'connection',?,?,0,?) ON CONFLICT(client,scope_type,scope_id) DO UPDATE SET settings=excluded.settings,parent_revision=excluded.parent_revision WHERE agent_scope_policies.revision=0 AND agent_scope_policies.follows_parent=0",
-            params![client, connection, serde_json::to_string(&settings)?, parent_revision],
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn initialize_profile_scopes_in_tx(
-        tx: &rusqlite::Transaction<'_>,
-        connection: &str,
-    ) -> Result<()> {
-        let clients = tx
-            .prepare("SELECT id FROM agent_clients")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for client in clients {
-            Self::initialize_connection_scope_in_tx(tx, &client, connection)?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn detach_group_scopes_in_tx(
         tx: &rusqlite::Transaction<'_>,
         group: &str,
     ) -> Result<Vec<String>> {
-        let connections = tx
+        Ok(tx
             .prepare("SELECT id FROM profiles WHERE group_id=?")?
-            .query_map([group], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let clients = tx
-            .prepare("SELECT id FROM agent_clients")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for connection in &connections {
-            for client in &clients {
-                let (settings, parent_revision, _) =
-                    Self::parent_scope_policy(tx, client, "connection", connection)?;
-                tx.execute(
-                    "INSERT INTO agent_scope_policies(client,scope_type,scope_id,settings,follows_parent,parent_revision) VALUES(?,'connection',?,?,0,?) ON CONFLICT(client,scope_type,scope_id) DO UPDATE SET settings=excluded.settings,follows_parent=0,parent_revision=excluded.parent_revision,revision=agent_scope_policies.revision+1 WHERE agent_scope_policies.follows_parent=1",
-                    params![client, connection, serde_json::to_string(&settings)?, parent_revision],
-                )?;
-            }
-        }
-        Ok(connections)
+            .query_map([group], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
     pub(super) fn effective_scope_access(
         db: &Connection,
@@ -879,8 +787,6 @@ impl Store {
         reserve_intent(tx, intent)?;
         let id = Uuid::new_v4().to_string();
         let token = insert_client(tx, &id, name, expires)?;
-        tx.execute("INSERT INTO agent_scope_policies(client,scope_type,scope_id,settings,follows_parent,parent_revision)
-            SELECT ?1,'group',g.id,json_set(json_remove(p.settings,'$.overrides','$.sensitiveTerms'),'$.paused',json('false')),1,p.policy_revision FROM agent_groups g CROSS JOIN agent_policy p WHERE p.id=1", [&id])?;
         tx.execute("UPDATE agent_policy SET revision=revision+1,policy_revision=policy_revision+1 WHERE id=1", [])?;
         Ok(IssuedKey { id, token })
     }
@@ -1061,22 +967,17 @@ impl Store {
                 })
                 .collect::<Vec<_>>();
             if !objects.is_empty() {
-                let action = if level == Access::Deny {
+                let action = if settings.overrides.get(&connection) == Some(&Access::Deny)
+                    && previous.overrides.get(&connection) != Some(&Access::Deny)
+                {
                     if apply {
                         tx.execute("DELETE FROM agent_grants WHERE id=?", [&id])?;
                     }
                     "撤销授权"
+                } else if level == Access::Deny {
+                    "暂停访问"
                 } else {
-                    if apply {
-                        for object in &mut scope.objects {
-                            object.query = false;
-                        }
-                        tx.execute(
-                            "UPDATE agent_grants SET scope=? WHERE id=?",
-                            params![serde_json::to_string(&scope)?, id],
-                        )?;
-                    }
-                    "移除数据读取"
+                    "限制为结构读取"
                 };
                 changes.push(Impact {
                     client: client.clone(),
@@ -1094,7 +995,10 @@ impl Store {
                     .iter()
                     .map(|grant| grant.object.clone())
                     .collect();
-                if apply {
+                // 全局禁写有单独的永久移除动作确认，区别于临时读取上限。
+                let remove = settings.write == super::write::WritePolicy::Disabled
+                    && previous.write != settings.write;
+                if apply && remove {
                     scope.write_grants.clear();
                     tx.execute(
                         "UPDATE agent_grants SET scope=? WHERE id=?",
@@ -1104,7 +1008,11 @@ impl Store {
                 changes.push(Impact {
                     client: client.clone(),
                     connection: connection.clone(),
-                    action: "移除 Agent 写入",
+                    action: if remove {
+                        "移除 Agent 写入"
+                    } else {
+                        "暂停 Agent 写入"
+                    },
                     objects,
                 });
             }
@@ -1267,38 +1175,35 @@ impl Store {
         Ok(token)
     }
 
-    pub(super) fn authorized(&self, id: &str, token: &str) -> Result<Authorized> {
+    pub(super) fn authorized(
+        &self,
+        id: &str,
+        token: &str,
+        target: Option<&str>,
+    ) -> Result<Authorized> {
         let mut db = self.db()?;
         let tx = db.transaction()?;
-        Self::authorized_in_db(&tx, id, token)
+        Self::authorized_in_db(&tx, id, token, target)
     }
 
-    pub(super) fn authorized_in_db(tx: &Connection, id: &str, token: &str) -> Result<Authorized> {
-        let generation = Self::authenticate_agent_key(tx, id, token)?;
-        let settings = policy(tx)?.settings;
-        let mut grants = super::load_grants(tx, Some(id))?;
-        let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
-        grants.retain(|grant| grant.expires_at.is_none_or(|end| end > now));
-        let mut available = Vec::with_capacity(grants.len());
-        for mut grant in grants {
-            let level = Self::effective_scope_access(tx, id, &grant.connection, &settings)?;
-            if level == Access::Deny {
-                continue;
-            }
-            if level == Access::Structure {
-                for object in &mut grant.objects {
-                    object.query = false;
-                }
-            }
-            available.push(grant);
-        }
-        if available.is_empty() {
+    pub(super) fn authorized_in_db(
+        tx: &Connection,
+        id: &str,
+        token: &str,
+        target: Option<&str>,
+    ) -> Result<Authorized> {
+        Self::authenticate_agent_key(tx, id, token)?;
+        Self::authorized_for_client(tx, id, target)
+    }
+
+    pub fn authenticate_agent_key_only(&self, id: &str, token: &str) -> Result<()> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        Self::authenticate_agent_key(&tx, id, token)?;
+        if policy(&tx)?.settings.paused {
             return Err(denied());
         }
-        Ok(Authorized {
-            generation,
-            grants: available,
-        })
+        Ok(())
     }
 
     pub(super) fn authenticate_agent_key(tx: &Connection, id: &str, token: &str) -> Result<i64> {
@@ -1362,6 +1267,8 @@ mod scope_policy_tests {
         let settings = serde_json::to_string(&policy(&db).unwrap().settings).unwrap();
         db.execute("INSERT INTO agent_scope_policies(client,scope_type,scope_id,settings,follows_parent,parent_revision)
             VALUES('one','connection','a',?1,0,0),('one','connection','b',?1,1,0)", [settings]).unwrap();
+        assert_eq!(counts(), [(2, 0, 1), (3, 0, 0)]);
+        db.execute("INSERT INTO agent_scope_policies(client,scope_type,scope_id,settings) SELECT 'one','group',?,settings FROM agent_policy",[group.id]).unwrap();
         assert_eq!(counts(), [(1, 1, 1), (3, 0, 0)]);
         db.execute(
             "UPDATE agent_scope_policies SET follows_parent=1 WHERE scope_type='connection'",
@@ -1524,6 +1431,9 @@ mod scope_policy_tests {
             .unwrap();
         assert!(store.change_group_members(&batch, true).is_err());
         batch.group_revision += 1;
+        assert!(store.change_group_members(&batch, true).is_err());
+        batch.state_revision = policy(&db).unwrap().state_revision;
+        store.change_group_members(&batch, false).unwrap();
         store.change_group_members(&batch, true).unwrap();
         assert_eq!(level("one", "a"), Access::Structure);
         batch.action = MemberAction::Copy;
@@ -1722,7 +1632,7 @@ mod scope_policy_tests {
     }
 
     #[test]
-    fn tightening_group_policy_revokes_or_downgrades_only_its_key_grants() {
+    fn temporary_group_limits_preserve_exact_configuration() {
         for paused in [false, true] {
             check_group_tightening(paused);
         }
@@ -1787,7 +1697,13 @@ mod scope_policy_tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert!(!serde_json::from_str::<StoredScope>(&one).unwrap().objects[0].query);
+        assert!(serde_json::from_str::<StoredScope>(&one).unwrap().objects[0].query);
+        let mut configured = policy(&db).unwrap().settings;
+        configured.paused = false;
+        assert_eq!(
+            Store::effective_scope_access(&db, "key-one", "conn", &configured).unwrap(),
+            Access::Structure
+        );
         assert!(serde_json::from_str::<StoredScope>(&two).unwrap().objects[0].query);
 
         let snapshot = store
@@ -1818,7 +1734,15 @@ mod scope_policy_tests {
                 |r| r.get::<_, i64>(0)
             )
             .unwrap(),
-            0
+            1
+        );
+        assert_eq!(
+            Store::effective_scope_access(&db, "key-one", "conn", &configured).unwrap(),
+            Access::Deny
+        );
+        assert_eq!(
+            Store::effective_scope_access(&db, "key-two", "conn", &configured).unwrap(),
+            Access::Structure
         );
         assert_eq!(
             db.query_row(
@@ -1901,7 +1825,7 @@ mod scope_policy_tests {
     }
 
     #[test]
-    fn group_reconciliation_respects_global_ceiling_and_never_restores_revoked_query() {
+    fn global_ceiling_masks_but_does_not_erase_configured_query() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("workspace.sqlite")).unwrap();
         let group = store.create_agent_group("Analytics").unwrap();
@@ -1959,7 +1883,7 @@ mod scope_policy_tests {
                 r.get(0)
             })
             .unwrap();
-        assert!(!serde_json::from_str::<StoredScope>(&raw).unwrap().objects[0].query);
+        assert!(serde_json::from_str::<StoredScope>(&raw).unwrap().objects[0].query);
 
         let global = store.agent_policy().unwrap();
         let mut widened_global = global.settings.clone();
@@ -1973,6 +1897,6 @@ mod scope_policy_tests {
                 r.get(0)
             })
             .unwrap();
-        assert!(!serde_json::from_str::<StoredScope>(&raw).unwrap().objects[0].query);
+        assert!(serde_json::from_str::<StoredScope>(&raw).unwrap().objects[0].query);
     }
 }

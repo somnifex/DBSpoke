@@ -8,7 +8,7 @@ import uuid
 
 GROUPS = (('演练组', 10), ('百库组', 100))
 EMPTY_TABLES = ('profiles', 'agent_groups', 'agent_clients', 'agent_credentials', 'agent_grants',
-                'agent_scope_policies', 'agent_intents', 'agent_audit', 'query_history', 'agent_changes')
+                'agent_rules', 'agent_targets', 'desktop_leases', 'agent_scope_policies', 'agent_intents', 'agent_audit', 'query_history', 'agent_changes')
 
 
 def regular_file(folder, child):
@@ -28,7 +28,7 @@ def seed(folder):
         db.execute('PRAGMA foreign_keys=ON')
         db.execute('BEGIN IMMEDIATE')
         if (db.execute('PRAGMA application_id').fetchone() != (0x44425350,)
-                or db.execute('PRAGMA user_version').fetchone() != (1,)):
+                or db.execute('PRAGMA user_version').fetchone() != (2,)):
             raise ValueError('工作区标记或版本不符')
         for table in EMPTY_TABLES:
             if db.execute('SELECT 1 FROM ' + table + ' LIMIT 1').fetchone():

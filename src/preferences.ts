@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { api, desktop, type Preferences } from './api';
 
 export const defaults: Preferences = {
+  silentAutoStart: false, closeBehavior: 'exit', minimizeToTray: false, alwaysShowTrayIcon: false, backgroundReminder: true,
   theme: 'system', density: 'compact', fontSize: 14, uiFontSize: 14, tabSize: 2, wrapLines: false, reduceMotion: false,
   readOnlyDefault: false, rememberRecent: true, recent: [], sidebarWidth: 248, sidebarOpen: true,
   resultsSize: 45, labels: {}, grantTemplates: [],
@@ -43,7 +44,7 @@ export function usePreferences() {
   }, []);
   useEffect(() => { void load(); }, [load]);
   const save = useCallback(async () => {
-    if (writing.current || version.current === undefined) return;
+    if (writing.current || version.current === undefined) return false;
     writing.current = true;
     setSaving(true);
     try {
@@ -53,8 +54,10 @@ export function usePreferences() {
         version.current = await api.savePreferences(snapshot, version.current);
       } while (snapshot !== current.current);
       setError('');
+      return true;
     } catch (failure) {
       setError('设置已临时生效，未能保存。' + String(failure));
+      return false;
     } finally {
       writing.current = false;
       setSaving(false);
@@ -69,5 +72,10 @@ export function usePreferences() {
     setValue(current.current = next);
     void save();
   }, [save]);
-  return { value, update, ready, saving, error, reload: load, retry: ready ? save : load };
+  const rememberClose = useCallback(async (behavior: 'exit' | 'tray') => {
+    if (writing.current || version.current === undefined) return false;
+    setValue(current.current = { ...current.current, closeBehavior: behavior });
+    return await save() && current.current.closeBehavior === behavior;
+  }, [save]);
+  return { value, update, rememberClose, ready, saving, error, reload: load, retry: ready ? save : load };
 }

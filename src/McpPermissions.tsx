@@ -4,6 +4,7 @@ import { type AgentGrant, type AgentProfile, type ClientInfo } from './api';
 import { type AgentData, isProduction, names } from './AgentPolicy';
 import { keyState, keyTitle, Modal } from './McpKeys';
 import { PreferencesContext } from './preferences';
+import { decisionText } from './McpRules';
 import { SearchInput } from './SearchInput';
 
 export type StartEdit = (client:ClientInfo,profiles:AgentProfile[])=>void;
@@ -71,7 +72,7 @@ export function ConnectionPicker({data,item,edit,back,newConnection}: {data:Agen
             const grant=data.grants.find(g=>g.client===item.id && g.connection===p.id);
             return <label className="mc-pick-row" key={p.id}><input type="checkbox" disabled={!!lock} checked={selected.includes(p)} onChange={e=>select([p],e.target.checked)}/>
               <bdi>{p.name}</bdi><span>{p.adapter.label || p.adapter.id}</span><span className={isProduction(env)?'error':''}>{isProduction(env) && <TriangleAlert size={14}/>} {env || '—'}</span>
-              <span>{lock || (grant ? status(data,item,grant) || names[grant.effective] : p.adapter.agentQuery?'未授权':'仅支持结构')}</span></label>;
+              <span>{lock || (grant ? status(data,item,grant) || names[grant.effective] : p.adapter.agentQuery?'无精确清单':'仅支持结构')}</span></label>;
           })}</section>;
       })}
     </div>
@@ -96,14 +97,15 @@ export function Grants({data,item,profile,edit,pick,create,groups}: {data:AgentD
     return [{g,p,client,reason,group}];
   });
   const selected=rows.find(r=>r.g.id===detail);
+  const decision=selected && data.dynamic?.decisions.find(d=>d.client===selected.client.id && d.connection===selected.p.id);
   const shown=rows.filter(({g,p,client,reason,group})=>matches(query,item?p.name:keyTitle(client),group,labels[p.id]?.environment,p.adapter.id) &&
     (!filter || (filter==='deny'?!!reason:!reason && (filter==='write'?operations(g).length>0:g.effective===filter))));
   const available=data.clients.filter(c=>!grants.some(g=>g.client===c.id));
-  const add=<button className="primary" disabled={data.policy.settings.paused || (item ? keyState(item)!=='有效': !!profile && !!blocked(data,profile))} onClick={()=>item?pick(item):setAdding(true)}><Plus size={15}/>添加授权</button>;
+  const add=<button className="primary" disabled={data.policy.settings.paused || (item ? keyState(item)!=='有效': !!profile && !!blocked(data,profile))} onClick={()=>item?pick(item):setAdding(true)}><Plus size={15}/>添加精确授权</button>;
   return <>
     {item && <Availability data={data} item={item}/>}
     {profile && blocked(data,profile) && <p role="status">{blocked(data,profile)}</p>}
-    {!grants.length ? <div className="mc-empty">{item?'尚未授权数据库':'暂无已授权密钥'}{add}</div> : <>
+    {!grants.length ? <div className="mc-empty">{item?'暂无精确清单':'暂无密钥配置精确清单'}{add}</div> : <>
       <div className="mc-row mc-filters"><SearchInput aria-label="搜索授权" placeholder={item?'搜索连接或分组':'搜索密钥'} value={query} onValueChange={setQuery}/>
         <select aria-label="筛选权限" value={filter} onChange={e=>setFilter(e.target.value)}><option value="">全部权限</option><option value="structure">查看结构</option><option value="query">查询数据</option><option value="write">包含写入</option><option value="deny">不可用</option></select><span className="spacer"/>{add}</div>
       {!shown.length && <p role="status">没有匹配的授权</p>}
@@ -123,14 +125,14 @@ export function Grants({data,item,profile,edit,pick,create,groups}: {data:AgentD
       <button className="bordered" onClick={()=>{setAdding(false);create();}}><Plus size={15}/>创建密钥</button></div></Modal>}
     {selected && <Modal panel title="权限详情" close={()=>setDetail(undefined)}>
       <div className="dialog-fields"><strong>{keyTitle(selected.client)}</strong><span>{selected.p.name} · {selected.p.adapter.label || selected.p.adapter.id} · {labels[selected.p.id]?.environment || '未设置环境'}</span>
-        <dl><dt>本地权限</dt><dd>{selected.reason || names[selected.g.effective]}</dd>
+        <dl><dt>有效权限</dt><dd>{decision ? decisionText(decision) : '待核实'}</dd>
+          <dt>精确清单</dt><dd>{selected.reason || names[selected.g.effective]}</dd>
           <dt>全局上限</dt><dd>{names[data.policy.settings.ceiling]}</dd>
           <dt>权限来源</dt><dd>{source[selected.g.source]} {selected.group}</dd>
           <dt>读取设置</dt><dd>{names[selected.g.configured]}</dd>
           <dt>有效上限</dt><dd>{names[selected.g.ceiling]}</dd>
-          <dt>写入动作</dt><dd>{selected.reason?'禁止':operations(selected.g).map(a=>actions[a]).join('、') || '禁止'}</dd>
-          <dt>有效期</dt><dd>{selected.g.expiresAt ? new Date(selected.g.expiresAt*1000).toLocaleString() : '跟随密钥'}</dd>
-          <dt>实际访问</dt><dd>未验证</dd></dl>
+          <dt>已配写入动作</dt><dd>{operations(selected.g).map(a=>actions[a]).join('、') || '无'}</dd>
+          <dt>有效期</dt><dd>{selected.g.expiresAt ? new Date(selected.g.expiresAt*1000).toLocaleString() : '跟随密钥'}</dd></dl>
         {selected.g.restriction && <p role="status">{selected.g.restriction}</p>}
         {selected.group && <button onClick={()=>{setDetail(undefined);groups(selected.client);}}>分组权限</button>}
         <h3>已保存范围</h3>
@@ -148,7 +150,7 @@ export function ConnectionList({data,current,choose}:{data:AgentData;current?:st
     {[...data.groups,{id:null,name:'未分组'}].map(group=>{
       const items=data.profiles.filter(p=>p.groupId===group.id && matches(query,group.name,p.name,p.adapter.id,labels[p.id]?.environment));
       return items.length>0 && <details open key={group.id??''}><summary><ChevronRight size={14}/>{group.name}</summary>
-        {items.map(p=><button key={p.id} aria-pressed={current===p.id} title={p.name} onClick={()=>choose(p.id)}><Database size={14}/><bdi>{p.name}</bdi><small>{data.grants.filter(g=>g.connection===p.id).length}</small></button>)}
+        {items.map(p=><button key={p.id} aria-pressed={current===p.id} title={p.name} onClick={()=>choose(p.id)}><Database size={14}/><bdi>{p.name}</bdi><small title="可见此连接的密钥数">{data.dynamic?.decisions.filter(d=>d.connection===p.id && d.visible).length ?? '—'}</small></button>)}
       </details>;
     })}</div>;
 }

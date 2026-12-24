@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, Bot, CodeXml, Database, Info, Monitor, PanelsTopLeft, RotateCcw, Search, ShieldCheck, X } from 'lucide-react';
 import { getVersion } from '@tauri-apps/api/app';
-import { desktop, type Preferences } from './api';
+import { api, desktop, windowsDesktop, type Preferences, type StartupStatus } from './api';
 import { defaults, type usePreferences } from './preferences';
 import { confirmAction } from './confirmAction';
 import { SearchInput } from './SearchInput';
@@ -13,9 +13,18 @@ const pages = {
   editor: ['编辑器与结果', CodeXml], agent: ['MCP 管理', Bot], privacy: ['隐私与存储', ShieldCheck], about: ['关于', Info],
 } as const;
 export type SettingsPage = keyof typeof pages;
-type Key = Exclude<keyof Preferences, 'recent' | 'labels' | 'grantTemplates'>;
+type Key = Exclude<keyof Preferences, 'recent' | 'labels' | 'grantTemplates'> | 'autoStart';
 type Setting = { page: SettingsPage; key: Key; title: string; detail: string; options?: [string | number, string][] };
+const startupEntries: Setting[] = [
+  { page: 'general', key: 'autoStart', title: '开机自启动', detail: '当前用户登录 Windows 时自动启动 DBSpoke。' },
+  { page: 'general', key: 'silentAutoStart', title: '静默启动', detail: '仅在登录自启动时隐藏主窗口，手动打开时显示。' },
+  { page: 'general', key: 'closeBehavior', title: '关闭窗口时', detail: '关闭行为 关闭到托盘 后台运行', options: [['exit', '退出应用'], ['tray', '隐藏到托盘'], ['ask', '每次询问']] },
+  { page: 'general', key: 'minimizeToTray', title: '最小化到托盘', detail: '最小化时隐藏主窗口和任务栏按钮。' },
+  { page: 'general', key: 'alwaysShowTrayIcon', title: '始终显示托盘图标', detail: '开启后，主窗口显示时也保留托盘图标。' },
+  { page: 'general', key: 'backgroundReminder', title: '后台运行提醒', detail: '每次运行首次手动转入后台时，提示如何恢复窗口和退出应用。' },
+];
 const entries: Setting[] = [
+  ...(windowsDesktop ? startupEntries : []),
   { page: 'general', key: 'rememberRecent', title: '记住最近打开的连接', detail: '在首页显示最近 5 个连接。关闭后清除这份列表。' },
   { page: 'general', key: 'sidebarOpen', title: '显示连接与对象侧栏', detail: '自动记住工作台的布局。' },
   { page: 'general', key: 'sidebarWidth', title: '侧栏宽度', detail: '窄窗口会自动限制宽度。', options: [] },
@@ -29,6 +38,59 @@ const entries: Setting[] = [
   { page: 'editor', key: 'wrapLines', title: '自动换行', detail: '长语句在编辑区域内折行显示。' },
   { page: 'editor', key: 'resultsSize', title: '结果区高度', detail: '也可以拖动编辑器下方的分隔条。', options: [] },
 ];
+
+function group(entry: Setting) {
+  if (!windowsDesktop || entry.page !== 'general') return '';
+  return startupEntries.includes(entry) ? '启动与后台运行' : '工作台';
+}
+
+// 启动项属于 Windows 当前用户，不随工作区偏好写入或重试。
+function useStartupRegistration() {
+  const [status, setStatus] = useState<StartupStatus>();
+  const [pending, setPending] = useState<'read' | 'write' | null>(windowsDesktop ? 'read' : null);
+  const [failure, setFailure] = useState<{ message: string; target?: boolean }>();
+  const request = useRef(0);
+  const writing = useRef(false);
+  const sync = useCallback(async (target?: boolean) => {
+    if (!windowsDesktop || writing.current) return;
+    const id = ++request.current;
+    writing.current = target !== undefined;
+    setPending(writing.current ? 'write' : 'read');
+    setFailure(undefined);
+    try {
+      const next = target === undefined ? await api.startupStatus() : await api.setStartup(target);
+      if (id === request.current) setStatus(next);
+    } catch (error) {
+      if (id !== request.current) return;
+      if (target === undefined) {
+        setStatus(undefined);
+        setFailure({ message: '开机自启动状态读取失败。' + String(error) });
+      } else {
+        // 注册可能已生效，先核对系统状态，不自动重放写入。
+        const actual = await api.startupStatus().catch(() => undefined);
+        if (id !== request.current) return;
+        setStatus(actual);
+        setFailure({
+          message: '开机自启动更改失败。' + String(error),
+          target: actual && actual.registered !== target ? target : undefined,
+        });
+      }
+    } finally {
+      if (id === request.current) {
+        writing.current = false;
+        setPending(null);
+      }
+    }
+  }, []);
+  useEffect(() => {
+    if (!windowsDesktop) return;
+    const refresh = () => void sync();
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => { window.removeEventListener('focus', refresh); request.current++; };
+  }, [sync]);
+  return { status, pending, failure, sync };
+}
 
 type Model = ReturnType<typeof usePreferences>;
 export function SettingsFeedback({ model, onReload }: { model: Model; onReload?: () => void }) {
@@ -106,7 +168,13 @@ export function Settings({ initial, logo, model, close, historyRevision, openMcp
   const [text, setText] = useState('');
   const [modified, setModified] = useState(false);
   const [version, setVersion] = useState('');
-  async function dismiss() {
+  const startup = useStartupRegistration();
+  const starting = startup.pending === 'write';
+  const registered = Boolean(startup.status?.registered);
+  const startupDisabled = Boolean(startup.pending || !startup.status);
+  const systemDisabled = registered && !startup.status?.enabled;
+  function dismiss() {
+    if (starting) return;
     dialog.current?.close();
     close();
   }
@@ -118,12 +186,57 @@ export function Settings({ initial, logo, model, close, historyRevision, openMcp
     return () => node.close();
   }, []);
   const search = text.trim().toLowerCase();
-  const changed = (entry: Setting) => value[entry.key] !== defaults[entry.key];
+  const changed = ({ key }: Setting) => key === 'autoStart' ? registered : value[key] !== defaults[key];
   const terms = search.split(/\s+/);
   const matches = (s: string) => terms.every(term => s.toLowerCase().includes(term));
   const changedCount = entries.filter(changed).length;
   const visible = entries.filter(item => (!modified || changed(item)) && (search
-    ? matches([pages[item.page][0], item.title, item.detail, item.options?.flat().join(' ')].join(' ')) : modified || item.page === page));
+    ? matches([pages[item.page][0], group(item), item.title, item.detail, item.options?.flat().join(' ')].join(' ')) : modified || item.page === page));
+  const hasStartup = visible.some(item => item.key === 'autoStart');
+  function reset(items: Setting[]) {
+    const patch: Partial<Preferences> = {};
+    for (const { key } of items) {
+      if (key === 'autoStart') {
+        if (registered) void startup.sync(false);
+      } else {
+        Object.assign(patch, { [key]: defaults[key] });
+      }
+    }
+    update(patch);
+    dialog.current?.querySelector<HTMLElement>(modified ? 'header input[type=checkbox]' : '#pref-' + items[0].key)?.focus();
+  }
+  const startupHint = startup.pending === 'read' ? '正在读取 Windows 启动项…' : starting ? '正在更新 Windows 启动项…'
+    : startup.status?.notice || (systemDisabled ? 'Windows 已禁用此启动项。可在系统设置中重新启用，或恢复默认值移除启动项。' : undefined);
+  function row(entry: Setting, index: number) {
+    const { key, title, detail, options, page: category } = entry;
+    const caption = group(entry);
+    const disabled = key === 'autoStart' ? startupDisabled || systemDisabled
+      : !model.ready || (key === 'silentAutoStart' && (startupDisabled || !startup.status?.enabled));
+    const hint = key === 'autoStart' ? startupHint || detail
+      : key === 'silentAutoStart' || key === 'alwaysShowTrayIcon' || key === 'backgroundReminder' ? detail
+      : key === 'rememberRecent' && value.rememberRecent ? '关闭后清除最近连接列表' : undefined;
+    const id = 'pref-' + key;
+    return <Fragment key={key}>
+      {!filtered && caption && (!index || group(visible[index-1]) !== caption) && <h3>{caption}</h3>}
+      <div className="preference">
+        <label htmlFor={id}>{filtered && <span className="preference-category">{pages[category][0]}</span>}{title}
+          {hint && <small id={id+'-hint'}>{hint}</small>}
+        </label>
+        {key === 'sidebarWidth' || key === 'resultsSize' ? <div className="range-option">
+          <input type="range" aria-label={title} id={id} disabled={disabled} aria-valuetext={value[key] + (key === 'sidebarWidth' ? ' px' : '%')} min={key === 'sidebarWidth' ? 172 : 25} max={key === 'sidebarWidth' ? 420 : 70} value={value[key]} onChange={e => update({[key]: Number(e.target.value)})}/>
+          <output>{value[key]}{key === 'sidebarWidth' ? ' px' : '%'}</output></div>
+          : key !== 'autoStart' && options ? <select aria-label={title} id={id} disabled={disabled} value={String(value[key])} onChange={e => update({[key]: typeof value[key] === 'number' ? Number(e.target.value) : e.target.value})}>
+            {options.map(([option, name]) => <option key={option} value={option}>{name}</option>)}</select>
+          : <input id={id} aria-label={title} aria-describedby={hint ? id+'-hint' : undefined} type="checkbox" disabled={disabled}
+              checked={key === 'autoStart' ? !!startup.status?.enabled : !!value[key]}
+              onChange={e => key === 'autoStart' ? void startup.sync(e.target.checked) : update({[key]: e.target.checked})}/>}
+        <button className="icon" title="恢复默认值" aria-label={'恢复默认值 '+title}
+          disabled={!changed(entry) || (key === 'autoStart' ? startupDisabled : !model.ready)} onClick={() => reset([entry])}>
+          <RotateCcw size={14}/>
+        </button>
+      </div>
+    </Fragment>;
+  }
   function show(section: SettingsPage, keywords: string) {
     return !modified && (search ? matches(pages[section][0] + keywords) : page === section);
   }
@@ -141,7 +254,7 @@ export function Settings({ initial, logo, model, close, historyRevision, openMcp
     <header className="dialog-header"><h2 id="settings-heading">设置</h2>
       <label className="filter-box"><Search size={15}/><SearchInput autoFocus aria-label="搜索设置" placeholder="搜索设置" value={text} onValueChange={setText}/></label>
       <label className="check"><input type="checkbox" checked={modified} onChange={e => setModified(e.target.checked)}/>仅已修改<span className="changed-count" aria-hidden="true">{changedCount}</span></label>
-      <button className="icon" aria-label="关闭设置" onClick={dismiss}><X size={16}/></button>
+      <button className="icon" aria-label="关闭设置" disabled={starting} onClick={dismiss}><X size={16}/></button>
     </header>
     <div className="settings-layout">
       <nav aria-label="设置分类">{(Object.keys(pages) as SettingsPage[]).map(key => {
@@ -150,34 +263,18 @@ export function Settings({ initial, logo, model, close, historyRevision, openMcp
       })}</nav>
       <article key={page}>
         <h2>{search ? '搜索结果' : modified ? '已修改的设置' : pages[page][0]}</h2>
-        <fieldset disabled={!model.ready}>
-          {visible.map(({key, title, options, page: category}) => <div className="preference" key={key}>
-            <label htmlFor={'pref-'+key}>{filtered && <span className="preference-category">{pages[category][0]}</span>}{title}
-              {key === 'rememberRecent' && value.rememberRecent && <small id="recent-warning">关闭后清除最近连接列表</small>}
-            </label>
-            {key === 'sidebarWidth' || key === 'resultsSize' ? <div className="range-option">
-              <input type="range" aria-label={title} id={'pref-'+key} aria-valuetext={value[key] + (key === 'sidebarWidth' ? ' px' : '%')} min={key === 'sidebarWidth' ? 172 : 25} max={key === 'sidebarWidth' ? 420 : 70} value={value[key]} onChange={e => update({[key]: Number(e.target.value)})}/>
-              <output>{value[key]}{key === 'sidebarWidth' ? ' px' : '%'}</output></div>
-              : options ? <select aria-label={title} id={'pref-'+key} value={String(value[key])} onChange={e => update({[key]: typeof value[key] === 'number' ? Number(e.target.value) : e.target.value})}>
-                {options.map(([option, name]) => <option key={option} value={option}>{name}</option>)}</select>
-              : <input id={'pref-'+key} aria-label={title} aria-describedby={key === 'rememberRecent' && value.rememberRecent ? 'recent-warning' : undefined} type="checkbox" checked={!!value[key]} onChange={e => update({[key]: e.target.checked})}/>}
-            <button className="icon" title="恢复默认值" aria-label={'恢复默认值 '+title} disabled={value[key] === defaults[key]} onClick={() => {
-              dialog.current?.querySelector<HTMLElement>(modified ? 'header input[type=checkbox]' : '#pref-' + key)?.focus();
-              update({[key]: defaults[key]});
-            }}><RotateCcw size={14}/></button>
-          </div>)}
-        </fieldset>
+        <fieldset>{visible.map(row)}</fieldset>
         {agent && (desktop ? <button className="bordered" onClick={openMcp}>MCP 管理 <ArrowUpRight size={14}/></button> : <p>请在桌面应用中设置本机 MCP。</p>)}
         {privacy && <HistoryEntry revision={historyRevision}/>}
         {about && <><div className="preference"><img width={62} height={62} src={logo} alt=""/><div>DBSpoke {version}<small>MITNC-1.0 · 保留品牌和商标权</small></div></div><Diagnostics version={version} model={model}/></>}
         {!visible.length && !agent && !privacy && !about && <div className="settings-empty"><span role="status">{modified ? '没有符合条件的已修改设置' : '没有找到相关设置'}</span><button onClick={clearFilters}>清除筛选</button></div>}
-        {!filtered && visible.some(changed) && <button className="reset-page" disabled={!model.ready} onClick={() => {
-          dialog.current?.querySelector<HTMLElement>('#pref-' + visible[0].key)?.focus();
-          update(Object.fromEntries(visible.map(({ key }) => [key,defaults[key]])));
-        }}><RotateCcw size={14}/>恢复本页默认设置</button>}
+        {!filtered && visible.some(changed) && <button className="reset-page" disabled={!model.ready || (hasStartup && startupDisabled)} onClick={() => reset(visible)}><RotateCcw size={14}/>恢复本页默认设置</button>}
       </article>
     </div>
+    {startup.failure && <div className="settings-error" role="alert"><span>{startup.failure.message}</span>
+      <button onClick={() => void startup.sync(startup.failure?.target)}>{startup.failure.target === undefined ? '重试读取启动项' : '重试更改启动项'}</button>
+    </div>}
     <SettingsFeedback model={model}/>
-    <footer className="dialog-footer"><span role="status">{model.error ? '更改尚未保存' : !desktop ? '预览模式' : !model.ready ? '正在读取…' : model.saving ? '正在保存…' : agent ? '' : '已保存'}</span><span className="spacer"/><button className="primary" onClick={dismiss}>完成</button></footer>
+    <footer className="dialog-footer"><span role="status">{model.error ? '更改尚未保存' : !desktop ? '预览模式' : !model.ready ? '正在读取…' : model.saving || starting ? '正在保存…' : agent || startup.failure ? '' : '已保存'}</span><span className="spacer"/><button className="primary" disabled={starting} onClick={dismiss}>完成</button></footer>
   </dialog>;
 }

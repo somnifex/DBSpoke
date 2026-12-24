@@ -8,19 +8,19 @@
 
 | 类型 ID | 数据源或系统 | 类别 | 连接方式与限制 |
 | --- | --- | --- | --- |
-| mysql | MySQL | SQL | SQLx 0.9.1。桌面可省略默认库，按账号可见范围选库。MySQL 8.4.13 连接与网格复验通过。 |
-| mariadb | MariaDB | SQL | MySQL 协议，独立验证 |
+| mysql | MySQL | SQL | SQLx 0.9.1。桌面可省略默认库，按账号可见范围选库。MySQL 8.4.13 连接与网格复验通过。另在 Windows x64 用 [8.4.11 独立实例](verification.md#mysql-默认数据库)完成调试版与实装预演，复验两条连接路径、查询、网格更新、CSV 和重开。 |
+| mariadb | MariaDB | SQL | SQLx MySQL 0.9.1，使用独立 MariaDB 实例验证 |
 | diros | Apache Doris | SQL | MySQL 协议与原生表模型。3.0.8 Windows 核心、窗口唯一键网格和独立 stdio 已通过。TLS、取消、事务、多节点并发和安装包继续验收。 |
 | starrocks | StarRocks | SQL | MySQL 协议与原生表模型。3.5.21 Windows 核心、窗口主键和唯一键网格、独立 stdio 已通过。TLS、取消、事务、多节点并发和安装包继续验收。 |
 | sphinx | Sphinx | 搜索 | SQLx MySQL 0.9.1 连接 SphinxQL。2.2.11 实时索引已通过 Windows 核心和桌面操作，普通索引已验证属性读写和服务端拒绝增删。 |
 | clickhouse | ClickHouse | SQL | Rust HTTP 客户端，25.8.33.6 已通过 Windows 核心与原生窗口的 MergeTree 索引和 EmbeddedRocksDB 网格，Debian 安装版通过双窗口冲突复验。 |
 | trino | Trino | SQL | HTTP Statement API |
-| postgres | PostgreSQL | SQL | SQLx PostgreSQL 0.9.1。 |
+| postgres | PostgreSQL | SQL | SQLx PostgreSQL 0.9.1。Windows 17.11 另验跨 Schema 列权限与受限角色查询。 |
 | sqlserver | SQL Server | SQL | Tiberius 0.13.0，SQL Server 2022 CU27 通过 Windows 核心工作流，私有 CA 与其他认证待验证。 |
 | iris | InterSystems IRIS | SQL | 共用 Go 进程与 MIT go-irisnative。Community 2026.1 已通过 Windows 核心的 SSH 重连、目录、主键分页与原子网格写入。 |
 | cache | InterSystems Caché | SQL | 共用 Go 进程，独立验收旧版登录和 SQL |
-| sqlite | SQLite | SQL | rusqlite 0.43.0。已有核心、工作台和客户端部分证据。 |
-| duckdb | DuckDB | SQL | 已接入 duckdb-rs 的 bundled 构建，部分桌面能力已验证 |
+| sqlite | SQLite | SQL | rusqlite 0.43.0。Windows 合成库已验动态普通表字段基线、敏感字段排除、仅在线可读、原会话断开时提交回滚。两把测试密钥各实读 110 个独立 SQLite 库，撤权 7 个后另一把仍可读 110 个。 |
+| duckdb | DuckDB | SQL | duckdb-rs 1.20001.0 bundled。Windows 核心已验动态普通表、跨 Schema 同名字段隔离与文件替换拒绝；不签发桌面在线证明。 |
 | oracle | Oracle Database | SQL | python-oracledb 26.2.0 Thin 驱动进程，Rust 管理连接、目录、事务及本机 MCP 权限 |
 | oceanbase | OceanBase | SQL | CE 4.3.5.6 MySQL 租户已通过 SQLx 的 Windows 核心流程。Oracle 租户 TNS 复用 Oracle Thin，真实租户和专用 MySQL 握手待补。 |
 | dameng | 达梦 DM8 | SQL | MIT tin-sqlx-dameng 0.1.1，DM8 构建 270902 已通过 Windows 核心联调和按名称确认的 MCP 结构化查询测试。 |
@@ -108,10 +108,10 @@
 | sphinx | 2.2.11 实时索引在 Windows 核心和桌面通过目录、MATCH 和属性预览，核心验证两页。普通索引通过桌面 100+3 翻页和 MATCH | 实时索引桌面 SphinxQL 通过 REPLACE、UPDATE、DELETE 与读回，普通索引通过数值属性更新，服务端拒绝增删，网格只读。 | 独立 stdio 验证普通索引与实时索引的按名称确认、互相隔离、字段限制和撤销 | 查询关闭，配对和调用均拒绝。普通索引窗口配对、其他平台和安装包待验。 |
 | goldendb | 待验证分布式部署与目录 | SQL、InnoDB 网格和事务待验证 | 待验证 | 待验证 |
 | gbase8a | 8.6.2.43-R7-free 试用容器未完成测试库创建，待有授权的独立实例验证 | SQL 待验证，网格待补 | 待验证 | 待验证 |
-| sqlite | 部分通过，Windows WebView2 已验证表和视图浏览、查询、导出、完整触发器语句执行与独占锁下分支恢复。调试版双连接 16 标签验证执行目标、末行选区、关闭恢复及历史计数。Windows 与 Debian 调试安装版通过重连、查询、历史和连接 JSON、CSV 导出。 | 部分通过，Windows 已验证网格增改删和冲突回滚，Debian 已验证网格写入及 F2 多行编辑。两端安装版均通过预览、撤销、提交、当前页 CSV 与退出回滚。 | 部分通过，stdio 已验证对象和字段授权。Windows 调试版补验预览后独占锁下提交失败及同版策略重读。调试版补验单栏查看与字段搜索不产生授权。 | 部分通过，Windows NSIS 与 Debian DEB 的实际安装目录均经 Codex App Server 与 MCP Inspector 验证续页、越权拒绝、追加连接、暂停、恢复、旧游标拒绝及撤销。Windows 调试版双密钥 HTTP 逐库实读核对 110 库的订单编号。限制后 Alpha 可读 103 库，7 个例外不可见且原 ID 访问被拒，Bravo 仍可读 110 库。 |
-| postgres | Windows、Debian 核心通过 9.6.24、10.23、11.22、17.11 的登录、对象浏览和查询，17.11 两端通过双栈私有 CA，Debian 安装版通过重启重连。Windows 另验 SSH 导出及跨版重连。 | 四版通过主键网格、事务、原值冲突及超长文本回滚，按版本复验 INCLUDE、标识列与生成列。Windows 另验二进制编辑 | 双端独立 stdio 通过对象和字段授权 | 四版受限角色、只读事务、行级策略、复合主键分页及同名换表拒绝通过。 |
-| mysql | 8.4.11 两端通过双栈私有 CA、目录和 SQL，Debian 安装版通过重启重连。Windows 另验 SSH 导出和同版覆盖重连。 | 两端核心通过 InnoDB 网格增改删及事务，Windows 另验二进制编辑 | Windows stdio 已通过对象和字段授权 | Windows 和 Debian stdio 已通过 InnoDB 受限列查询、续页及表替换识别。 |
-| mariadb | 11.4.14 两端通过双栈私有 CA、目录和 SQL，Debian 安装版通过重启重连。Windows 另验 SSH 导出和同版覆盖重连。 | 两端核心通过 InnoDB 网格增改删及事务，Windows 另验二进制编辑 | Windows stdio 已通过对象和字段授权 | Windows 和 Debian stdio 已通过 InnoDB 受限列查询、续页及表替换识别。 |
+| sqlite | 部分通过，Windows WebView2 已验证表和视图浏览、查询、导出、完整触发器语句执行与独占锁下分支恢复。调试版双连接 16 标签验证执行目标、末行选区、关闭恢复及历史计数。Windows 与 Debian 调试安装版通过重连、查询、历史和连接 JSON、CSV 导出。 | 部分通过，Windows 已验证网格增改删和冲突回滚，Debian 已验证网格写入及 F2 多行编辑。两端安装版均通过预览、撤销、提交、当前页 CSV 与退出回滚。 | 部分通过，stdio 已验证对象和字段授权。Windows 调试版补验预览后独占锁下提交失败及同版策略重读。调试版补验单栏查看与字段搜索不产生授权。 | 部分通过，Windows NSIS 与 Debian DEB 的实际安装目录均经 Codex App Server 与 MCP Inspector 验证续页、越权拒绝、追加连接、暂停、恢复、旧游标拒绝及撤销。Windows 调试版及[实装预演](verification.md#windows-工作树预演包实装)双密钥 HTTP 逐库实读核对 110 库的订单编号。限制后 Alpha 可读 103 库，7 个例外不可见且原 ID 访问被拒，Bravo 仍可读 110 库。 |
+| postgres | Windows、Debian 核心通过 9.6.24、10.23、11.22、17.11 的登录、对象浏览和查询，17.11 两端通过双栈私有 CA，Debian 安装版通过重启重连。Windows 另验 SSH 导出及跨版重连。 | 四版通过主键网格、事务、原值冲突及超长文本回滚，按版本复验 INCLUDE、标识列与生成列。Windows 另验二进制编辑 | 双端独立 stdio 通过对象和字段授权 | 四版受限角色、只读事务、行级策略、复合主键分页及同名换表拒绝通过。 Windows 实装预演另验 [17.11 复合主键授权与在线限定读取](verification.md#网络库受限角色与复合主键)。 |
+| mysql | 8.4.11 两端通过双栈私有 CA、目录和 SQL，Debian 安装版通过重启重连。Windows 另验 SSH 导出和同版覆盖重连。 | 两端核心通过 InnoDB 网格增改删及事务，Windows 另验二进制编辑 | Windows stdio 已通过对象和字段授权 | Windows 和 Debian stdio 已通过 InnoDB 受限列查询、续页及表替换识别。 Windows 实装预演另验 [8.4.11 复合主键授权与在线限定读取](verification.md#网络库受限角色与复合主键)。 |
+| mariadb | 11.4.14 两端通过双栈私有 CA、目录和 SQL，Debian 安装版通过重启重连。Windows 另验 SSH 导出和同版覆盖重连。 | 两端核心通过 InnoDB 网格增改删及事务，Windows 另验二进制编辑 | Windows stdio 已通过对象和字段授权 | Windows 和 Debian stdio 已通过 InnoDB 受限列查询、续页及表替换识别。 Windows 实装预演另验 [11.4.9 复合主键授权与在线限定读取](verification.md#网络库受限角色与复合主键)。 |
 | duckdb | 部分通过，Windows 原生窗口通过新建文件、现有文件连接、对象浏览和编辑器查询，含长脚本及相邻语句的当前语句执行。Debian DEB 已验证新建文件、编辑器建表与查询。核心通过取消及结果上限。 | 部分通过，Windows 原生窗口通过网格预览、提交及中止事务回滚，核心通过网格增改删、冲突回滚及只读保护 | 部分通过，Windows 原生窗口与 stdio 已通过结构授权、字段隔离及撤销。Windows 和 Debian stdio 已复验文件替换后拒绝原配对的结构发现 | 部分通过，Windows 和 Debian stdio 已验证按名称授权、等值筛选、主键续页、文件内同名表重建、写锁释放后恢复读取、文件替换后重新配对以及撤销。Debian 安装版亦拒绝内容一致的替换文件。macOS 继续验收。 |
 | meilisearch | Windows 1.59.0 通过 HTTP 与私有 CA HTTPS、保存与重载、索引元数据、精确主键查找、搜索过滤和取消 | 原生窗口通过增改删、受理与终态、应答丢失、同址更换密钥及 CA 后三个同号任务、状态复查和只读，单索引受限密钥拒绝写入。 | 显式按索引名授权，旧配对须重新确认。Windows 和 Debian 核心已验证交换与同名重建后只继承原字段及动作，Debian 调试版窗口另验失效提示和重新配对。 | Windows 核心和包内 stdio 已验证顶层对象和数组、仅结构字段及嵌套路径拒绝，核心另验筛选、排序、配额。两端调试安装版双客户端实测交换后旧游标拒绝、同名重建后从首页读取、字段限制及撤销。Windows 使用测试库合成授权，Debian 使用原生窗口配置。 |
 | oracle | 部分通过，Windows 核心实测账号认证、服务名、URI、目录、脚本、流式结果及长查询取消 | 部分通过，Windows 核心实测网格增改删和冲突、跨次提交及回滚 | 部分通过，Rust 已接入对象和字段授权 | 部分通过，Windows 核心实测字段投影、筛选和排序越权拒绝及撤销。 |

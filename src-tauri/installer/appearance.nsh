@@ -24,6 +24,26 @@ LangString finishTitle 2052 "安装完成"
   System::Call 'user32::MoveWindow(p ${handle}, i r1, i r2, i r3, i r4, i 1)'
 !macroend
 
+; SET-02：更新保留启动项，卸载只删除当前安装写入的命令，不更改 Windows 的禁用记录。
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode <> 1
+    System::Store S
+    StrCpy $0 "Software\Microsoft\Windows\CurrentVersion\Run"
+    StrCpy $1 '"$INSTDIR\${MAINBINARYNAME}.exe" --autostart'
+    ; 仅取 64 位视图下的 REG_SZ，不展开环境变量。长度包括 UTF-16 终止符。
+    StrLen $2 $1
+    IntOp $2 $2 + 1
+    IntOp $2 $2 * 2
+    System::Call 'advapi32::RegGetValueW(p 0x80000001, w r0, w "DBSpoke", i 0x10010002, p 0, w .r3, *i 522 r4) i.r5'
+    ${If} $5 = 0
+    ${AndIf} $4 = $2
+    ${AndIf} $3 S== $1
+      DeleteRegValue HKCU "$0" "DBSpoke"
+    ${EndIf}
+    System::Store L
+  ${EndIf}
+!macroend
+
 Var DirectoryEdit
 Var InstallerTitleFont
 !macro NSIS_HOOK_PREFINISHPAGE

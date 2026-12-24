@@ -233,7 +233,7 @@ export function AgentDialog({
       }}
     >
       <header className="dialog-header">
-        <h2 id="agent-heading" title={target.name}><Database size={15} aria-hidden="true" /> <bdi>{target.name}</bdi></h2>
+        <h2 id="agent-heading" title={target.name}><Database size={15} aria-hidden="true" /> <bdi>{target.name}</bdi> · 精确授权</h2>
         <div className="agent-context">
           <KeyRound size={15} aria-hidden="true" />
           {initialClient || !data || data.clients.length <= 1 ? (
@@ -538,7 +538,7 @@ function ConnectionEditor({
     !existing.byName &&
     (adapter.agentStructureByName || (adapter.agentQueryByName && original.some((o) => o.query)));
   const needsName = scope.some((o) => adapter.agentStructureByName || (adapter.agentQueryByName && o.query));
-  // 收紧时由 Rust 裁减当前密钥的实授，无需重新授予保留的对象。
+  // 仅修改策略时，Rust 保留精确清单；连接上明确禁止访问才撤销。
   const originalWrites = existing?.writeGrants ?? [];
   const nextWrites = writesEnabled ? writeGrants : [];
   const writeGrantChanged = writesEnabled && JSON.stringify(nextWrites) !== JSON.stringify(originalWrites);
@@ -550,11 +550,11 @@ function ConnectionEditor({
       const saved = original.find((o) => objectKey(o) === key);
       return (
         !saved ||
-        entry.query !== (level === 'query' && saved.query) ||
+        entry.query !== saved.query ||
         entry.fields.length !== saved.fields.length ||
         entry.fields.some((field) => !saved.fields.includes(field))
       );
-    }), [scope, original, level]);
+    }), [scope, original]);
   const policyChanged = !!scopePolicy && (scopePolicy.followsParent ? access !== null || writePolicy !== parentSettings.write : access !== scopePolicy.settings.defaultAccess || ceiling !== scopePolicy.settings.ceiling || writePolicy !== scopePolicy.settings.write);
   const pair =
     level !== 'deny' && (constraintChanged || grantScopeChanged || writeGrantChanged || !!(canEdit && (missingFile || missingName) && !policyChanged));
@@ -781,10 +781,7 @@ function ConnectionEditor({
   }
   function choose(next: Access | null, read = false) {
     setAccess(next);
-    if (next === 'deny') {
-      setWritePolicy('disabled');
-      setWriteGrants([]);
-    }
+    if (next === 'deny') setWritePolicy('disabled');
     if (next === null) {
       setWritePolicy(parentSettings.write);
       setCeiling(parentSettings.ceiling);
@@ -794,10 +791,10 @@ function ConnectionEditor({
     setLimitError('');
     setTab('read');
     setBatchNote('');
-    if (read && selected && queryable && !reason && fields.length && !selectedScope?.query) {
+    // 只有新选对象可随首次选择查询一起授权。切换策略不改写已有对象或写入动作。
+    if (read && selected && queryable && !reason && fields.length && !selectedScope?.query &&
+        !original.some(entry => objectKey(entry) === object)) {
       selectFields('read');
-    } else if ((next ?? parentSettings.defaultAccess) === 'structure' || globalSettings.ceiling === 'structure' || (next === null && parentSettings.ceiling === 'structure')) {
-      changeReadScope(scope.map((o) => ({ ...o, query: false })));
     }
   }
   function selectFields(action: 'all' | 'clear' | 'read' | 'sensitive') {
@@ -836,7 +833,9 @@ function ConnectionEditor({
     updateScope([...next], read);
     if (high) setBatchNote(`已跳过 ${high} 个敏感字段，可单独勾选。`);
   }
-  const nextScope = level === 'deny' ? [] : scope;
+  const revoking = policyChanged && access === 'deny';
+  const nextScope = revoking ? [] : pair ? scope : original;
+  const savedWrites = revoking ? [] : pair ? nextWrites : originalWrites;
   const listedScope = level === 'deny' ? original : scope;
   const delta = useMemo(() => differences(original, nextScope), [original, nextScope]);
   const changedObjects = useMemo(() => new Set([...delta.added, ...delta.removed].map(objectKey)), [delta]);
@@ -871,17 +870,20 @@ function ConnectionEditor({
     const nextSettings = { ...scopePolicy.settings, defaultAccess: access ?? parentSettings.defaultAccess, ceiling: access === null ? parentSettings.ceiling : ceiling, write: writePolicy };
     const update = { settings: nextSettings, revision: scopePolicy.revision, followsParent: access === null, parentRevision: scopePolicy.parentRevision, parentScopeId: scopePolicy.parentScopeId, targetRevision: profile.revision };
     const target = `密钥「${client.name}」在连接「${profile.name}」`;
-    const changes = policyChanged && level === 'deny' && existing
-      ? `${target}的对象授权将被撤销。`
-      : policyChanged && level === 'structure' && original.some((item) => item.query)
-        ? `${target}将失去记录读取权限。`
-        : '';
+    const changes = revoking && existing
+      ? `${target}的对象授权将被撤销。收回的权限需要重新授予。`
+      : policyChanged && level === 'deny' && existing
+        ? `${target}将暂停访问。保留精确清单，放宽限制后原授权可能恢复。`
+        : policyChanged && level === 'structure' && original.some((item) => item.query)
+          ? `${target}将失去记录读取权限。${pair ? '按预览更新精确清单。' : '保留精确清单，放宽限制后原授权可能恢复。'}`
+          : '';
     const lines = [
       `${production ? '生产环境 · ' : ''}${target} · ${client.id.slice(0, 8)} · ${access === null ? '跟随上级' : '独立设置'} · ${names[level]}`,
     ];
     if (policyChanged) lines.push(`Agent 写入策略 · ${writePolicy === 'disabled' ? '禁止' : writePolicy === 'confirm' ? '每次确认' : '默认允许'}。全局设置仍限制最高权限。`);
-    if (changes) lines.push(`${changes}收回的权限需要重新授予。`);
-    if (nextWrites.length) lines.push('Agent 写入涉及 ' + nextWrites.length + ' 张表，' + (writePolicy === 'allow' ? '已授权动作将免确认执行。' : '每次写入前确认。'));
+    if (changes) lines.push(changes);
+    if (savedWrites.length && !writesEnabled) lines.push('保留已配置的写入动作，当前限制下不能执行。');
+    else if (nextWrites.length) lines.push('Agent 写入涉及 ' + nextWrites.length + ' 张表，' + (writePolicy === 'allow' ? '已授权动作将免确认执行。' : '每次写入前确认。'));
     else if (originalWrites.length) lines.push('保存后将移除该连接的 Agent 写入授权。');
     if (pair && client) {
       lines.push(`密钥「${client.name}」 · ${scope.length} 个对象 · ${fieldCount(scope)} 个字段`);
@@ -903,7 +905,7 @@ function ConnectionEditor({
     if (
       !(await confirmAction('确认 MCP 权限', lines.join('\n'), '确认应用', [
         { title: '受影响的密钥与连接', text: changes, expanded: true },
-        { title: '保存后的 Agent 写入权限', text: writeScopeText(nextWrites), expanded: true },
+        { title: '保存后的 Agent 写入配置', text: writeScopeText(savedWrites), expanded: true },
         { title: '原 Agent 写入权限', text: writeScopeText(originalWrites), expanded: true },
         { title: '敏感字段', text: sensitive.join('\n'), expanded: true },
         { title: '新增权限', text: scopeText(delta.added), expanded: true },
@@ -1000,13 +1002,13 @@ function ConnectionEditor({
               </button>
             ))}
           </div>
-          <span className="access-level" title="数据库账号及对象状态将在调用时复核">
+          <span className="access-level" title="这里只显示精确清单。有效权限请到 MCP 管理核对，数据库账号及对象状态在调用时复核。">
             {existing
-              ? `当前权限 · ${names[savedLevel] ?? '待核对'} · ${original.length} 个对象 · ${fieldCount(original)} 个字段`
-              : '尚未授权'}
+              ? `精确清单 · ${names[savedLevel] ?? '待核对'} · ${original.length} 个对象 · ${fieldCount(original)} 个字段`
+              : '暂无精确清单'}
           </span>
         </div>
-        {existing && level === 'deny' && policyChanged && <p className="error">将撤销此密钥的连接授权，恢复访问后需重新授权。</p>}
+        {existing && level === 'deny' && policyChanged && <p className="error">{revoking ? '将撤销此密钥的连接授权，恢复访问后需重新授权。' : '当前限制下暂停访问，精确清单保留。放宽后原授权可能恢复。'}</p>}
         {adapter.agentStructure && !adapter.agentQuery && <p>仅支持查看结构</p>}
         {(reason || existing?.restriction) && <p role="status">{reason || existing?.restriction}</p>}
         {adapter.agentStructure && (!data.clients.length || settings.paused || (client && (client.paused || expired(client)))) &&
@@ -1029,6 +1031,7 @@ function ConnectionEditor({
                 }
                 setByName(false);
                 setWritePolicy(event.target.value as AgentPolicy['write']);
+                // 禁写后不再携带尚未确认的新动作；仅保存策略不会改写已存清单。
                 if (event.target.value === 'disabled') setWriteGrants([]);
               }}>
                 <option value="disabled">禁止 Agent 写入</option>
@@ -1259,7 +1262,7 @@ function ConnectionEditor({
         {!!listedScope.length && (
           <details className="grant-list" open={!!missing.size || !!missingName || !!missingFile || level === 'deny'}>
             <summary>
-              <ChevronRight size={16} />{level === 'deny' ? '此密钥将撤销的范围' : '查看草稿范围'} · {listedScope.length} 个对象 · {fieldCount(listedScope)} 个字段
+              <ChevronRight size={16} />{revoking ? '此密钥将撤销的范围' : level === 'deny' ? '已保存的精确范围' : '查看草稿范围'} · {listedScope.length} 个对象 · {fieldCount(listedScope)} 个字段
             </summary>
             <ul className="agent-grants" aria-label="授权预览">
               {listedScope.map((entry) => (
@@ -1270,7 +1273,7 @@ function ConnectionEditor({
                     <p>
                       {entry.fields.join('、')} ·{' '}
                       {level === 'deny'
-                        ? '将撤销'
+                        ? (revoking ? '将撤销' : '暂停访问')
                         : missingFile || missingName
                           ? '需重新配对'
                           : invalidDate
@@ -1335,15 +1338,15 @@ function ConnectionEditor({
           <details className="grant-limits" open={grantExpired || undefined}>
             <summary><ChevronRight size={16} />高级设置</summary>
             <div className="mcp-split agent-source">
-              <strong>权限来源</strong>
+              <strong>精确授权与写入</strong>
               <span>{access === null ? `跟随${parentScopeName}` : '独立设置'} · 有效上限 {names[settings.ceiling]}</span>
               <span>{parentScopeName} · {names[parentSettings.defaultAccess]} · 上限 {names[parentSettings.ceiling]}</span>
               <div className="access-choices">
                 <button type="button" data-rule="follow" aria-pressed={access === null} onClick={() => choose(null)}>跟随上级</button>
-                <button type="button" data-rule="copy" title="复制当前上级配置，以后独立设置" onClick={() => {
+                <button type="button" data-rule="copy" title="将上级精确授权和写入设置填入草稿，不修改动态规则" onClick={() => {
                   choose(null);
                   setAccess(parentSettings.defaultAccess);
-                }}>代入默认</button>
+                }}>代入精确配置</button>
               </div>
             </div>
             {canEdit && <div className="agent-limits">

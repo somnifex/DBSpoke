@@ -1,5 +1,12 @@
 {
   "identifier": "main",
   "windows": ["main"],
-  "permissions": ["core:default", "core:window:allow-destroy", "dialog:allow-open"]
+  "permissions": [
+    "core:app:allow-version",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-is-minimized",
+    "core:window:allow-destroy",
+    "dialog:allow-open"
+  ]
 }

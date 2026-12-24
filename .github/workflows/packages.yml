@@ -114,8 +114,19 @@ jobs:
           if ($setup.ExitCode) { throw "安装失败 $($setup.ExitCode)" }
           uv run --no-project --isolated --python 3.13.15 python scripts/verify-package.py $package.FullName --installed-dir $app --package-sha256 $digest
           if ($LASTEXITCODE) { throw '安装目录与候选包不符' }
-          $remove = Start-Process -FilePath (Join-Path $app 'uninstall.exe') -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
-          if ($remove.ExitCode -or (Test-Path -LiteralPath (Join-Path $app 'dbspoke.exe'))) { throw '卸载失败' }
+          # 仅限一次性 Windows runner。空字符串不是本次安装的启动命令，卸载必须原样保留。
+          $run = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+          try {
+            if ($run.GetValueNames() -contains 'DBSpoke') { throw '测试账户已有同名启动项，停止验收' }
+            $run.SetValue('DBSpoke', '', [Microsoft.Win32.RegistryValueKind]::String)
+            try {
+              $remove = Start-Process -FilePath (Join-Path $app 'uninstall.exe') -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+              if ($remove.ExitCode -or (Test-Path -LiteralPath (Join-Path $app 'dbspoke.exe'))) { throw '卸载失败' }
+              if ($run.GetValue('DBSpoke') -cne '' -or $run.GetValueKind('DBSpoke') -ne 'String') { throw '卸载误改了同名启动项' }
+            } finally {
+              if ($run.GetValue('DBSpoke') -ceq '' -and $run.GetValueKind('DBSpoke') -eq 'String') { $run.DeleteValue('DBSpoke') }
+            }
+          } finally { $run.Dispose() }
       - name: 校验发行文件
         run: uv run --no-project --isolated --python 3.13.15 python scripts/package_set.py target/release/bundle/nsis > target/packages.json
       - uses: actions/upload-artifact@v6

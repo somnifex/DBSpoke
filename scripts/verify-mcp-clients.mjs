@@ -21,6 +21,7 @@ const names = [
   'cancel_write_request',
   'describe_object',
   'list_connections',
+  'list_namespaces',
   'list_objects',
   'read_records',
   'write_records',
@@ -194,7 +195,7 @@ async function verify() {
           const pending = await read('write_records',request);
           assert.equal(pending.state,'pending');
           assert.equal(pending.requestId,request.requestId);
-          assert.equal((await read('write_request_status',{request_id:request.requestId})).state,'pending');
+          assert.equal((await read('write_request_status',{requestId:request.requestId})).state,'pending');
           const cancelRequest = {
             ...request, requestId:crypto.randomUUID(),
             key:[{field:'id',value:{type:'integer',value:String(index + 1)}}],
@@ -204,8 +205,8 @@ async function verify() {
           stage = index === 0 ? 'Codex Agent 写入取消' : 'Inspector Agent 写入取消';
           const cancelPending = await read('write_records',cancelRequest);
           assert.equal(cancelPending.state,'pending');
-          assert.equal((await read('cancel_write_request',{request_id:cancelRequest.requestId})).state,'canceled');
-          assert.equal((await read('write_request_status',{request_id:cancelRequest.requestId})).state,'canceled');
+          assert.equal((await read('cancel_write_request',{requestId:cancelRequest.requestId})).state,'canceled');
+          assert.equal((await read('write_request_status',{requestId:cancelRequest.requestId})).state,'canceled');
           const afterCancel = await read('read_records',readTarget);
           const unchanged = afterCancel.rows.find(row => row[0].value === String(index + 1));
           assert.equal(unchanged?.[1].value,'data');
@@ -221,7 +222,7 @@ async function verify() {
           const receipt = await read('write_records',requests[index]);
           assert.equal(receipt.state,'succeeded');
           assert.equal(receipt.affected,1);
-          assert.equal((await read('write_request_status',{request_id:requests[index].requestId})).state,'succeeded');
+          assert.equal((await read('write_request_status',{requestId:requests[index].requestId})).state,'succeeded');
           const replay = await read('write_records',requests[index]);
           assert.equal(replay.state,'succeeded');
           const modifiedReplay = {...requests[index], values:[{field:'note',value:{type:'text',value:'must-not-write'}}]};

@@ -194,6 +194,8 @@ impl Profile {
 #[serde(rename_all = "camelCase")]
 pub struct ProfileSave {
     pub id: String,
+    #[serde(skip)]
+    isolated: bool,
     previous: Option<ProfileSnapshot>,
     group_id: Option<String>,
 }
@@ -231,7 +233,7 @@ impl ProfileSave {
                 return Err(Error::Invalid("连接标识无效".into()));
             }
             if db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM profiles WHERE id=?)",
+                "SELECT EXISTS(SELECT 1 FROM profiles WHERE id=?1) OR EXISTS(SELECT 1 FROM agent_intents WHERE id='retired:'||?1)",
                 [&self.id],
                 |r| r.get::<_, bool>(0),
             )? {
@@ -253,8 +255,12 @@ impl ProfileSave {
     fn finish(self, tx: rusqlite::Transaction<'_>) -> Result<Profile> {
         if self.editing() || self.group_id.is_some() {
             Store::assign_group_in_tx(&tx, &self.id, self.group_id.as_deref())?;
-        } else {
-            Store::initialize_profile_scopes_in_tx(&tx, &self.id)?;
+        }
+        if self.isolated {
+            tx.execute(
+                "UPDATE agent_targets SET blocked=1 WHERE connection=?",
+                [&self.id],
+            )?;
         }
         let saved = get_profile(&tx, &self.id)?;
         tx.commit()?;
@@ -319,21 +325,11 @@ impl Store {
         let id = uuid::Uuid::new_v4().to_string();
         let mut db = self.db()?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let (settings, revision): (String, i64) = tx.query_row(
-            "SELECT settings,policy_revision FROM agent_policy WHERE id=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let mut policy: crate::agent::policy::Policy = serde_json::from_str(&settings)?;
-        policy.paused = false;
-        policy.overrides.clear();
-        policy.sensitive_terms.clear();
-        let settings = serde_json::to_string(&policy)?;
         tx.execute(
             "INSERT INTO agent_groups(id,name) VALUES(?,?)",
             rusqlite::params![id, name],
         )?;
-        tx.execute("INSERT INTO agent_scope_policies(client,scope_type,scope_id,settings,follows_parent,parent_revision) SELECT id,'group',?1,?2,0,?3 FROM agent_clients", rusqlite::params![id,settings,revision])?;
+        tx.execute("UPDATE agent_policy SET revision=revision+1", [])?;
         tx.commit()?;
         self.agent_groups()?
             .into_iter()
@@ -346,7 +342,8 @@ impl Store {
         if name.is_empty() || name.chars().count() > 100 {
             return Err(Error::Invalid("分组名称须为 1 至 100 个字符".into()));
         }
-        let db = self.db()?;
+        let mut db = self.db()?;
+        let db = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if db.execute(
             "UPDATE agent_groups SET name=?,revision=revision+1 WHERE id=? AND revision=?",
             rusqlite::params![name, id, revision],
@@ -354,6 +351,8 @@ impl Store {
         {
             return Err(Error::Invalid("分组已变更，请刷新后重试".into()));
         }
+        db.execute("UPDATE agent_policy SET revision=revision+1", [])?;
+        db.commit()?;
         Ok(())
     }
 
@@ -424,7 +423,6 @@ impl Store {
             "UPDATE agent_groups SET revision=revision+1 WHERE id IN (?,?)",
             rusqlite::params![previous_group, group],
         )?;
-        Self::initialize_profile_scopes_in_tx(tx, connection)?;
         Self::profile_group_changed_in_tx(tx, connection)?;
         tx.execute("UPDATE agent_policy SET revision=revision+1,policy_revision=policy_revision+1 WHERE id=1", [])?;
         Ok(())
@@ -451,6 +449,8 @@ impl Store {
                     return Err(Self::unknown_workspace());
                 }
                 tx.execute_batch(include_str!("workspace.sql"))?;
+                tx.execute_batch(include_str!("agent.sql"))?;
+                tx.execute_batch(include_str!("desktop.sql"))?;
                 Self::check_workspace(&tx)?;
             }
             tx.commit()?;
@@ -467,7 +467,7 @@ impl Store {
 
     fn initialized(db: &Connection) -> Result<bool> {
         Ok(db.query_row(
-            "SELECT application_id = 0x44425350 AND user_version = 1
+            "SELECT application_id = 0x44425350 AND user_version = 2
             FROM pragma_application_id, pragma_user_version",
             [],
             |row| row.get(0),
@@ -482,7 +482,7 @@ impl Store {
                 AND (SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name IN
                   ('grant_added','grant_changed','grant_removed','reset_profile_policy',
                    'log_grant_add','log_grant_change','log_grant_remove','trim_agent_changes',
-                   'remove_profile_scope_policy','remove_group_scope_policy'))=10",
+                   'remove_profile_scope_policy','remove_group_scope_policy','profile_created','profile_replaced','revoked_exact','restored_exact','deleted_profile_requests','deleted_client_requests','deleted_group_rules','profile_access_changed'))=18",
             [], |row| row.get::<_, bool>(0)).unwrap_or(false)
             // 只编译查询，检查授权与写入依赖的列，不读取凭据、请求内容或记录。
             && db.prepare("SELECT a.id,a.name,a.paused,a.generation,c.client,c.token_hash,c.expires_at,
@@ -492,11 +492,14 @@ impl Store {
                    s.settings,s.follows_parent,s.parent_revision,s.revision,
                    w.id,w.client,w.connection,w.session,w.request_hash,w.target,w.generation,
                    w.policy_revision,w.scope_hash,w.payload,w.state,w.created_at,w.expires_at,
-                   w.affected,w.execution_started_at,l.id,l.client,l.request_id,l.connection,
+                   w.affected,w.execution_started_at,w.permit,w.lease_id,t.connection,t.epoch,t.blocked,t.file_identity,
+                   d.issued,d.connection,d.instance,d.session,d.pid,d.process_start,d.boot,d.last_sleep,d.last_wake,
+                   d.checked,d.epoch,d.revision,d.database_id,d.failed,rules.client,rules.kind,rules.resource,rules.rule,
+                   ab.client,ab.connection,ab.epoch,ab.object,ab.fields,ar.client,ar.connection,l.id,l.client,l.request_id,l.connection,
                    l.scope_hash,l.generation,l.policy_revision,l.session,l.expires_at
                  FROM agent_clients a,agent_credentials c,agent_grants g,agent_intents i,profiles p,
                    retired_credentials r,query_history h,agent_audit u,agent_groups b,
-                   agent_scope_policies s,agent_write_requests w,agent_write_leases l LIMIT 0").is_ok();
+                   agent_scope_policies s,agent_write_requests w,agent_write_leases l,agent_targets t,desktop_leases d,agent_rules rules,agent_bindings ab,agent_revocations ar LIMIT 0").is_ok();
         if !valid {
             return Err(Self::unknown_workspace());
         }
@@ -601,11 +604,13 @@ impl Store {
 
     pub async fn duplicate(&self, id: &str) -> Result<Profile> {
         let source = self.get(id)?;
+        let mut save = self.profile_save(None)?;
+        save.isolated = true;
         let name = format!("{} 副本", source.name);
         if let Some(target) = source.redis.clone() {
             return self
-                .save_redis(
-                    None,
+                .save_redis_with(
+                    save,
                     RedisInput {
                         name,
                         read_only: source.read_only,
@@ -617,8 +622,8 @@ impl Store {
         }
         if let Some(target) = source.meilisearch.clone() {
             return self
-                .save_search(
-                    None,
+                .save_search_with(
+                    save,
                     SearchInput {
                         name,
                         read_only: source.read_only,
@@ -631,8 +636,8 @@ impl Store {
         if let Some(target) = source.network.clone() {
             let credentials = source.network_credentials()?;
             return self
-                .save_network(
-                    None,
+                .save_network_with(
+                    save,
                     NetworkInput {
                         name,
                         read_only: source.read_only,
@@ -643,8 +648,8 @@ impl Store {
                 )
                 .await;
         }
-        self.save(
-            None,
+        self.save_with(
+            save,
             ProfileInput {
                 name,
                 path: source.path,
@@ -675,6 +680,7 @@ impl Store {
     fn profile_save(&self, id: Option<String>) -> Result<ProfileSave> {
         let current = id.as_deref().map(|id| self.get(id)).transpose()?;
         Ok(ProfileSave {
+            isolated: false,
             id: id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             group_id: current.as_ref().and_then(|p| p.group_id.clone()),
             previous: current.map(|p| ProfileSnapshot {
@@ -724,6 +730,23 @@ impl Store {
                 params![id, name, path, input.read_only, input.file_driver.id()],
             )?;
         }
+        // 同一路径重新保存已经替换的文件也属于换目标。旧精确清单和字段基线不能沿用。
+        let file = crate::duck_file::CheckedFile::open(Path::new(path))?;
+        let identity = serde_json::to_string(&file.identity)?;
+        if tx.execute(
+            "UPDATE agent_targets SET epoch=epoch+1,blocked=1,file_identity=?
+            WHERE connection=? AND file_identity IS NOT NULL AND file_identity<>?",
+            params![identity, id, identity],
+        )? != 0
+        {
+            tx.execute("DELETE FROM agent_bindings WHERE connection=?", [id])?;
+            tx.execute("DELETE FROM agent_grants WHERE connection=?", [id])?;
+            tx.execute("UPDATE agent_policy SET revision=revision+1", [])?;
+        }
+        tx.execute(
+            "UPDATE agent_targets SET file_identity=? WHERE connection=? AND file_identity IS NULL",
+            params![identity, id],
+        )?;
         save.finish(tx)
     }
 
@@ -1360,13 +1383,14 @@ mod agent_group_tests {
             .unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let create = |group: &str| ProfileSave {
+            isolated: false,
             id: id.clone(),
             previous: None,
             group_id: Some(group.into()),
         };
         assert!(store.save_with(create("deleted"), input("bad")).is_err());
         let db = store.db().unwrap();
-        db.execute_batch("CREATE TRIGGER fail_scope BEFORE INSERT ON agent_scope_policies BEGIN SELECT RAISE(ABORT,'scope'); END;").unwrap();
+        db.execute_batch("CREATE TRIGGER fail_scope BEFORE INSERT ON agent_targets BEGIN SELECT RAISE(ABORT,'scope'); END;").unwrap();
         assert!(
             store
                 .save_with(create(&group.id), input("rollback"))
@@ -1380,7 +1404,7 @@ mod agent_group_tests {
             .unwrap();
         assert_eq!(created.group_id.as_ref(), Some(&group.id));
         assert!(
-            !store
+            store
                 .agent_scope_policy(&key.id, "connection", &id)
                 .unwrap()
                 .follows_parent

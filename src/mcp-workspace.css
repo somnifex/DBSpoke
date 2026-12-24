@@ -90,6 +90,23 @@
 .mc-pick-row:has(:checked) { background: var(--selected); }
 .mc-scroll { flex: 1; min-height: 0; overflow: auto; }
 .mc-bottom { border-top: 1px solid var(--rule); padding-top: 12px; }
+.mc-rule-summary, .mc-group-advanced { grid-column: 1 / -1; min-width: 0; }
+.mc-rule-summary { padding-block: 8px; }
+.mc-rule-summary > span, .mc-decisions p, .mc-rule-form p { color: var(--muted); line-height: 1.55; }
+.mc-decisions { padding: 10px 0 16px; overflow-wrap: anywhere; }
+.mc-decision-list { margin-top: 8px; max-height: 37dvh; overflow: auto; border-block: 1px solid var(--rule); }
+.mc-decision { padding: 6px 2px; display: flex; gap: 4px 8px; flex-wrap: wrap; align-items: center; }
+.mc-decision + .mc-decision { border-top: 1px solid var(--rule); }
+.mc-decision > div:first-child { flex: 1 1 210px; min-width: 0; }
+.mc-decision p { font-size: max(12px,.93em); }
+.mc-rule-form { overflow-wrap: anywhere; grid-template-columns: minmax(0,1fr); }
+.mc-rule-form :is(select,input) { min-width: 0; }
+.mc-rule-scope { display: grid; gap: 6px; grid-template-columns: minmax(0,1fr); }
+.mc-rule-picks { overflow: auto; max-height: 22dvh; padding: 4px; background: var(--panel); }
+.mc-rule-form label.check { min-height: 28px; }
+.mc-rule-form input[type=checkbox] { flex: none; }
+.mc-rule-form p.error { color: var(--danger); }
+.mc-workspace .mc-decisions ~ .mc-empty { min-height: 100px; }
 @media (max-width: 1100px) {
   .mc-wide { display: none; }
   .mc-connection .mc-grant-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap: 0 8px; padding: 6px 0; }

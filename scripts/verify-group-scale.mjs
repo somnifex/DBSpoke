@@ -99,8 +99,14 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
       '全局 ' + (total - independent - grouped) + ' · 分组 ' + grouped + ' · 连接独立设置 ' + independent);
     await showGroups(ui, name);
   }
+  async function openAdvanced(row) {
+    const advanced = row.locator('.mc-group-advanced');
+    await advanced.waitFor();
+    if (!await advanced.evaluate(node => node.open)) await advanced.locator(':scope > summary').click();
+  }
   async function openGroup(settings, size) {
     const row = settings.locator('.mcp-group-row').filter({ has: settings.page().getByText(group(size), { exact: true }) });
+    await openAdvanced(row);
     const panel = row.locator('.mcp-members');
     await panel.locator('summary').click();
     await panel.getByRole('status').filter({ hasText: '密钥「Alpha」 · 已选 0 / ' + size + '。' }).waitFor();
@@ -137,7 +143,11 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
     for (const [, name, follows, json] of selected) {
       const policy = JSON.parse(json);
       assert.equal(follows, Number(action === 'follow'), name);
-      assert.equal(policy.defaultAccess, { deny: 'deny', readOnly: 'query', copy: 'structure', follow: 'structure' }[action], name);
+      if (follows) {
+        assert.deepEqual(policy, {}, name + ' 跟随时不保存上级配置副本');
+        continue;
+      }
+      assert.equal(policy.defaultAccess, { deny: 'deny', readOnly: 'query', copy: 'structure' }[action], name);
       assert.equal(policy.write, 'disabled');
     }
     assert(await button(panel, '清空选择').isDisabled());
@@ -302,6 +312,7 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
     for (const size of sizes) {
       const row = settings.locator('.mcp-group-row').filter({ has: page.getByText(group(size), { exact: true }) });
       const checkInheritedWrite = async () => {
+        await openAdvanced(row);
         await row.locator('.mcp-group-policy > small').filter({ hasText: 'Agent 写入策略 禁止' }).waitFor();
         assert.equal(await row.locator('.mcp-group-policy .access-choices').count(), 0);
       };
@@ -323,7 +334,7 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
       await select(panel, 'SQLITE', size);
       await save(panel, 'readOnly', all);
       await verifyScattered(panel, size, all);
-      for (const call of clients.values()) await call('list_connections', {}, 'denied');
+      for (const call of clients.values()) assert.deepEqual((await call('list_connections')).connections, []);
       console.log('PASS', size, '连接只读策略未产生对象实授，两把密钥均无法列出连接');
       independent += size;
       await checkSources(settings, independent);
@@ -349,7 +360,7 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
       await save(panel, 'deny', few);
       assert.deepEqual(grants(), retained);
       if (prior) {
-        await clients.get(active)('list_connections', {}, 'denied');
+        assert.deepEqual((await clients.get(active)('list_connections')).connections, []);
         await clients.get(active)('read_records', { ...prior, fields: ['id'], limit: 1 }, 'denied');
         assert.deepEqual(await checkField('Bravo', few[0]), prior);
       }
@@ -359,13 +370,14 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
       await select(panel, '例外', 5);
       await save(panel, 'follow', few);
       if (prior) {
-        await clients.get(active)('list_connections', {}, 'denied');
+        assert.deepEqual((await clients.get(active)('list_connections')).connections, []);
         await clients.get(active)('read_records', { ...prior, fields: ['id'], limit: 1 }, 'denied');
         assert.deepEqual(await checkField('Bravo', few[0]), prior);
         console.log('PASS HTTP 逐字段只读、整批禁止后原目标失效、代入跟随未恢复实授、另一密钥仍可读');
       }
       independent -= few.length;
       await checkSources(settings, independent, few.length);
+      await openAdvanced(row);
       await click(row, '恢复跟随全局');
       await click(page.locator('.confirm-action'), '保存分组策略');
       await button(row, '独立设置').waitFor();
@@ -404,15 +416,15 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
     const settings = await settingsFor(page);
     await settings.getByLabel('新分组名称').fill('  新分析组  ');
     await click(settings, '新建分组');
-    await row(settings, '新分析组').getByLabel('新分析组默认权限').waitFor();
+    const created = row(settings, '新分析组');
+    await openAdvanced(created);
+    await button(created, '独立设置').waitFor();
     const groups = () => read("SELECT id,name,revision FROM agent_groups WHERE name IN ('新分析组','并发改名','已核对组')");
     const [[id]] = groups();
     const copies = () => read(
       "SELECT c.name,s.follows_parent,s.settings FROM agent_scope_policies s JOIN agent_clients c ON c.id=s.client " +
       "JOIN agent_groups g ON g.id=s.scope_id WHERE s.scope_type='group' AND g.name='新分析组' ORDER BY c.name");
-    const global = JSON.parse(read('SELECT settings FROM agent_policy')[0][0]);
-    assert.deepEqual(copies().map(([key, follow, json]) => [key, follow, JSON.parse(json)]),
-      [['Alpha', 0, global], ['Bravo', 0, global]]);
+    assert.deepEqual(copies(), [], '新组应跟随上级，不创建各密钥的策略副本');
     assert.deepEqual(grants(), initial);
     await click(row(settings, '新分析组'), '重命名');
     const draft = settings.locator('.mcp-group-rename input');
@@ -434,11 +446,14 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
     assert.equal(await draft.inputValue(), '已核对组');
     await click(settings, '保存名称');
     const updated = row(settings, '已核对组');
+    await openAdvanced(updated);
+    await click(updated, '独立设置');
+    await click(page.locator('.confirm-action'), '保存分组策略');
     await updated.getByLabel('已核对组默认权限').selectOption('deny');
     await click(page.locator('.confirm-action'), '保存分组策略');
     await settings.getByRole('status').filter({ hasText: '已核对组 策略已保存' }).waitFor();
     await mcpUi(settings.page(), button).close();
-    console.log('PASS 新建分组复制两把密钥的全局配置，改名冲突保留草稿，重读后可保存');
+    console.log('PASS 新建分组默认跟随且不复制密钥配置，改名冲突保留草稿，重读后可保存');
 
     await click(page, '编辑连接 组外');
     const editor = page.locator('.profile-dialog');
@@ -448,8 +463,7 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
     const membership = () => read("SELECT group_id FROM profiles WHERE name='组外'");
     assert.deepEqual(membership(), [[id]]);
     const assigned = policies().filter(([, name]) => name === '组外');
-    assert.deepEqual(assigned.map(([key,, follow, json]) => [key, follow, JSON.parse(json).defaultAccess]),
-      [['Alpha', 0, 'deny'], ['Bravo', 0, global.defaultAccess]]);
+    assert.deepEqual(assigned, [], '归组不应创建连接独立策略');
     const reopened = await settingsFor(page);
     const dialog = page.locator('.confirm-action');
     await click(row(reopened, '已核对组'), '删除分组');
@@ -464,6 +478,6 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
     assert.deepEqual(policies().filter(([, name]) => name === '组外'), assigned);
     assert.deepEqual(grants(), initial);
     await finish(page);
-    console.log('PASS 归组按密钥复制独立配置，删除默认聚焦取消，确认后保留连接配置及其他实授');
+    console.log('PASS 归组不复制策略，删除默认聚焦取消，确认后移出成员且保留其他实授');
   });
 }

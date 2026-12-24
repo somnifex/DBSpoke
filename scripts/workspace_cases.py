@@ -8,6 +8,9 @@ import sqlite3
 SCHEMA = Path(__file__).resolve().parents[1] / "crates/core/src/workspace.sql"
 UNRECOGNIZED = "无法识别此工作区。请保留原文件"
 INCOMPLETE = {
+    "rules": "DROP TABLE agent_rules",
+    "targets": "DROP TABLE agent_targets",
+    "desktop": "DROP TABLE desktop_leases",
     "groups": "DROP TABLE agent_groups",
     "policies": "DROP TABLE agent_scope_policies",
     "requests": "DROP TABLE agent_write_requests",
@@ -21,6 +24,7 @@ INCOMPLETE = {
 }
 REFUSALS = (
     ("foreign", UNRECOGNIZED),
+    ("previous_version", UNRECOGNIZED),
     ("damaged", "损坏。请保留原文件"),
     *((case, UNRECOGNIZED) for case in INCOMPLETE),
 )
@@ -36,5 +40,7 @@ def create_fixture(path, case):
         if case == "foreign":
             db.execute("CREATE TABLE private_sample(id INTEGER PRIMARY KEY)")
         else:
-            db.executescript(SCHEMA.read_text(encoding="utf-8"))
-            db.execute(INCOMPLETE[case])
+            for source in (SCHEMA, SCHEMA.with_name('agent.sql'), SCHEMA.with_name('desktop.sql')):
+                db.executescript(source.read_text(encoding='utf-8'))
+            # 其余结构完整，单独验证格式号不匹配就会拒绝。
+            db.execute("PRAGMA user_version=1" if case == "previous_version" else INCOMPLETE[case])

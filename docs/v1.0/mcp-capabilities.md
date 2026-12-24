@@ -2,6 +2,14 @@
 
 [接入与授权](../mcp.md) · [数据源兼容性](data-sources.md#兼容性清单) · [Agent 写入](#agent-写入) · [SQLite 逐动作核对](#sqlite-逐动作核对)
 
+## 动态范围（MCP-03、07、08、10）
+
+本地连接发现不等于驱动实测。命名空间仅随授权结构发现；动态读取只对已实现安全绑定的路径开放。其他路径须精确授权，包括精确键、路径和索引。桌面在线是额外条件，不扩大能力。下表历史证据不代表新范围或租约已通过。
+
+Windows 核心夹具已覆盖 SQLite、DuckDB 绑定文件的动态普通表读取、字段基线和敏感字段排除；DuckDB 另验同名跨 Schema 隔离及整库替换。视图不参与动态展开。写入仍只允许已精确授权的 SQLite 单行结构化操作。
+
+Windows 桌面证明：SQLite 已验核心与双传输，另在隔离调试版及[实装预演](verification.md#windows-工作树预演包实装)由桌面点击连接和断开，核对 HTTP 的 `saved`、`connected` 视图与记录读取。MySQL 8.4.11 实例验证：连接未配置默认库时，普通重连成功但没有在线证明；固定库主动连接、断开和重连时核对桌面状态与租约。[Windows 实装预演](verification.md#网络库受限角色与复合主键)另用 Rust 桌面会话和安装目录 stdio 核对 PostgreSQL 17.11、MySQL 8.4.11、MariaDB 11.4.9：仅已连接规则下握手未激活时不可见且不可读，激活并续期后可见可读，断开后同一客户端再次不可见且不可读。这三项不是 HTTP 或逐库桌面点击验证。其余明确库名的 PostgreSQL/MySQL 协议路径（不含 QuestDB、Sphinx）及 Redis 的在线证明仍待逐实例验证。DuckDB 等未提供可靠证明的来源返回未知；可见候选无法核实时 `complete=false`，隐藏项不计入。
+
 ## 结构与查询
 
 索引覆盖 57 个具名来源和 Custom/DSN。开关列来自 [Rust 注册表](../../crates/core/src/adapters.rs)。“名称”表示该动作需要按名称授权。InfluxDB 由连接版本决定查询能力，OceanBase 的开关列为 MySQL 租户，Oracle 租户单独关闭。连接上的实际权限还取决于 Key、范围、目标和运行时校验。
@@ -44,7 +52,7 @@
 | sqlite | 开 | 开（名称） | 表和字段授权 | HTTP 与 stdio 读取，暂停后拒绝旧请求。Windows 调试版使用两把密钥逐一核对 110 个库的读取范围 | Windows 3.54.1，rusqlite 0.43.0，暂停用例的 Node 夹具为 3.53.4 · [复验](verification.md#本地文件) |
 | postgres | 开 | 开 | 两平台 stdio 对象与字段授权 | 四版受限角色、行级策略、分页与替换拒绝 | Windows 9.6.24、10.23、11.22、17.11，SQLx 0.9.1，早期 stdio 另验 17.9 · [复验](verification.md#关系库) |
 | mysql | 开 | 开 | stdio 对象与字段授权 | InnoDB 受限角色 | Windows 8.4.11，SQLx 0.9.1 · [复验](verification.md#关系库) |
-| mariadb | 开 | 开 | stdio 对象与字段授权 | InnoDB 受限角色 | Windows 11.4.10、11.4.14，SQLx 0.9.1 · [复验](verification.md#关系库) |
+| mariadb | 开 | 开 | stdio 对象与字段授权 | InnoDB 受限角色 | Windows 11.4.9、11.4.10、11.4.14，SQLx 0.9.1 · [复验](verification.md#关系库) |
 | duckdb | 开 | 开（名称） | 窗口与 stdio 字段隔离 | 文件绑定，按名称查询 | Windows 2.0.1，duckdb-rs 1.20001.0 · [复验](verification.md#本地文件) |
 | meilisearch | 开（名称） | 开（名称） | 索引名须显式确认 | 顶层对象、数组与字段限制 | Windows 1.59.0，reqwest 0.13.5 · [复验](verification.md#搜索与向量) |
 | oracle | 开 | 开 | 对象和字段授权 | 核心投影、筛选和排序越权拒绝 | Windows 23.26.4.0.0，python-oracledb 26.2.0 Thin（历史环境，调试进程构建待核） · [复验](verification.md#关系库) |
@@ -133,6 +141,10 @@ SQLite 普通关系表是当前唯一有独立 Agent 行级结构化写入实现
 | zookeeper | 全部 Agent 写入动作 | 关闭 | 未逐动作验证 |
 | elasticsearch | 全部 Agent 写入动作 | 关闭 | 未逐动作验证 |
 | custom | 全部 Agent 写入动作 | 关闭 | 未逐动作验证 |
+
+## 后台状态（MCP-04、MCP-09、UI-05）
+
+Windows 托盘仅显示 HTTP 状态和有效待审批数量，不提供审批动作，不改变本表能力。切回主窗口后按原工作台复核范围和有效期；隐藏、唤醒、再次登录均不是批准。使用 [后台验收入口](verification.md#启动与后台运行实测记录) 核对。
 
 ## SQLite 逐动作核对
 

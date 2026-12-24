@@ -13,6 +13,8 @@ V1.0 仅发布 Windows x64 NSIS 安装包。只声明[已验证的来源、版�
 - 真实远程大库、自然长会话内存上界及 WebKitGTK 千表 P95。
 - 真人体验观察、完成率和耗时统计。
 
+**正式候选**须从新版本的干净提交构建。用同一安装包复验拟声明的能力、[动态授权](v1.0/verification.md#动态授权验收mcp-0110ai-01)、系统场景、客户端和分发许可。2026-12-24 的[工作树预演](v1.0/verification.md#实测记录)沿用了已发布的 1.0.2 版本号，不能用于发版。
+
 ## 选择发布提交
 
 - [ ] 核对 [更新日志](../CHANGELOG.md)、[数据源兼容性](v1.0/data-sources.md#兼容性清单)和 [Agent 写入范围](v1.0/mcp-capabilities.md#agent-写入)。正式发布时把未发布项归入实际版本和日期，更新首页的下载入口。
@@ -25,7 +27,7 @@ $tag = "v$((Get-Content package.json -Raw | ConvertFrom-Json).version)"
 python -X utf8 -B scripts/package_set.py --check-source --tag $tag
 ```
 
-检查会核对提交、工作区、Tauri、Cargo 和 npm 版本，记录七份构建输入。使用同一提交完成打包和验收。打包、实装与双客户端验收须使用同一份候选文件。
+构建前检查核对提交、工作区、Tauri、Cargo 和 npm 版本，并记录七份构建输入。
 
 ## 构建与核对
 
@@ -46,13 +48,20 @@ python -X utf8 -B scripts/package_set.py target/downloads
 - [ ] 在独立测试环境中分别使用网络库与本地库验证连接、重连、浏览、查询、编辑和 CSV 导出。覆盖 MySQL 留空数据库与指定数据库两条路径。
 - [ ] 从安装目录运行 stdio 程序，验证 [Codex 和另一款客户端](v1.0/verification.md#外部客户端复现)。核对随附 Skill、权限限制、撤销和已开放的 SQLite 写入审批。
 - [ ] 核对安装目录 `licenses/LICENSE` 和 `licenses/NOTICE` 与源码根目录文件一致，确认「关于」显示 MITNC-1.0。按锁定版本逐项核对传递依赖、原生库、适配器、安装器、字体和图标的来源、许可、分发位置及声明，核对签名状态。按[记录格式](v1.0/verification.md#记录格式)登记结果和限制。
+- [ ] 按[安装器许可复验](v1.0/verification.md#安装器许可与新包复验)核对 `licenses/nsis-3.13-NOTICES.txt`、NSIS 压缩模块源码入口、安装时展开的插件及位图。`verify-package.py` 对解包目录和实装目录分别检查，临时插件不会留在应用目录。
+
+### 启动与后台运行
+
+按 [SET-02、UI-05](v1.0/verification.md#启动与后台运行) 在独立 Windows 环境验证真实登录及启动闪现、系统禁用、休眠唤醒、Explorer 重启、关机和注销。显式传入 `--autostart` 不替代系统登录。复核后台退出、最小化时序、待审批提醒，以及升级保留本安装命令、卸载只清理本安装命令且保留其他同名值。见[托盘复验记录](v1.0/verification.md#启动与后台运行实测记录)。
 
 ## 发布文件
 
-按实际版本提供 `DBSpoke_<版本>_x64-setup.exe`、同名追加 `.sha256` 与 `.build.json` 的文件。发布说明写明系统要求、主要变化、版本限制与签名状态。下载后可在文件所在目录核对摘要。
+按实际版本提供 `DBSpoke_<版本>_x64-setup.exe`、同名追加 `.sha256` 与 `.build.json` 的文件。发布说明写明系统要求、主要变化、版本限制与签名状态。将安装包和对应的 `.sha256` 文件下载到同一目录。在该目录运行以下命令，核对两行中的 SHA-256 摘要是否一致。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\DBSpoke_1.0.1_x64-setup.exe
+$file = Read-Host '输入安装包文件名（含 .exe）'
+(Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
+Get-Content -LiteralPath "$file.sha256"
 ```
 
 摘要不一致时停止安装。若包内容发生变化，重新生成记录并复验最终分发文件。

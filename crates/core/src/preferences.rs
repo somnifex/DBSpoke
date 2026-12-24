@@ -26,6 +26,11 @@ struct GrantTemplate {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct Preferences {
+    pub silent_auto_start: bool,
+    pub close_behavior: String,
+    pub minimize_to_tray: bool,
+    pub always_show_tray_icon: bool,
+    pub background_reminder: bool,
     theme: String,
     density: String,
     font_size: u8,
@@ -46,6 +51,11 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            silent_auto_start: false,
+            close_behavior: "exit".into(),
+            minimize_to_tray: false,
+            always_show_tray_icon: false,
+            background_reminder: true,
             theme: "system".into(),
             density: "compact".into(),
             font_size: 14,
@@ -87,7 +97,8 @@ impl Preferences {
                 template.timeout_seconds,
             )?;
         }
-        if !matches!(self.theme.as_str(), "system" | "light" | "dark")
+        if !matches!(self.close_behavior.as_str(), "exit" | "tray" | "ask")
+            || !matches!(self.theme.as_str(), "system" | "light" | "dark")
             || !matches!(self.density.as_str(), "compact" | "comfortable")
             || !(12..=22).contains(&self.font_size)
             || !(13..=16).contains(&self.ui_font_size)
@@ -152,6 +163,39 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_preferences_upgrade_without_registering_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("workspace.sqlite3")).unwrap();
+        let mut prefs: Preferences = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(prefs.close_behavior, "exit");
+        assert!(prefs.background_reminder);
+        assert!(
+            !prefs.silent_auto_start && !prefs.minimize_to_tray && !prefs.always_show_tray_icon
+        );
+        assert!(serde_json::from_str::<Preferences>(r#"{"autoStart":true}"#).is_err());
+
+        prefs.close_behavior = "invalid".into();
+        assert!(store.save_preferences(&prefs, 0).is_err());
+        prefs.silent_auto_start = true;
+        prefs.minimize_to_tray = true;
+        prefs.always_show_tray_icon = true;
+        prefs.background_reminder = false;
+        let mut revision = 0;
+        for behavior in ["tray", "ask", "exit"] {
+            prefs.close_behavior = behavior.into();
+            revision = store.save_preferences(&prefs, revision).unwrap();
+            let stored = serde_json::to_value(store.preferences().unwrap().preferences).unwrap();
+            assert_eq!(stored["theme"], "dark");
+            assert_eq!(stored["closeBehavior"], behavior);
+            assert_eq!(stored["silentAutoStart"], true);
+            assert_eq!(stored["minimizeToTray"], true);
+            assert_eq!(stored["alwaysShowTrayIcon"], true);
+            assert_eq!(stored["backgroundReminder"], false);
+            assert!(stored.get("autoStart").is_none());
+        }
+    }
 
     #[test]
     fn grant_templates_are_limited_preferences_only() {

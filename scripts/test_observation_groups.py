@@ -21,7 +21,8 @@ class GroupObservationTest(unittest.TestCase):
         self.path.parent.mkdir()
         schema = SCRIPTS.parent / 'crates/core/src/workspace.sql'
         with closing(sqlite3.connect(self.path)) as db:
-            db.executescript(schema.read_text(encoding='utf-8'))
+            for source in (schema, schema.with_name('agent.sql'), schema.with_name('desktop.sql')):
+                db.executescript(source.read_text(encoding='utf-8'))
 
     def test_catalog_only_and_repeat_refused(self):
         seed(self.folder)
@@ -57,6 +58,6 @@ class GroupObservationTest(unittest.TestCase):
             with self.assertRaises(sqlite3.OperationalError):
                 seed(self.folder)
             db.rollback()
-            db.execute('PRAGMA user_version=2')
+            db.execute('PRAGMA user_version=1')
         with self.assertRaisesRegex(ValueError, '版本'):
             seed(self.folder)

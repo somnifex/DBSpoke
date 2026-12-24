@@ -1099,6 +1099,12 @@ pub(crate) async fn agent_read(
     {
         return Err(invalid("结构化分页查询要求对象具有主键"));
     }
+    if columns
+        .iter()
+        .any(|c| c.primary_key && !scope.fields.contains(&c.name))
+    {
+        return Err(denied());
+    }
     let granted = |name: &str| -> Result<String> {
         if !scope.fields.iter().any(|field| field == name)
             || !columns.iter().any(|column| column.name == name)

@@ -373,7 +373,10 @@ async fn metadata(
             modifier,
         };
         if key {
-            if !selectable || column.ordered(driver).is_err() {
+            if !scope.fields.contains(&column.name)
+                || !selectable
+                || column.ordered(driver).is_err()
+            {
                 return Err(invalid(
                     "查询授权要求 PostgreSQL 普通表具有账号可读取、可排序的主键",
                 ));

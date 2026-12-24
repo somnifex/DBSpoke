@@ -199,6 +199,8 @@ pub(super) fn validate_pairing(
 }
 
 struct Context {
+    permit: String,
+    desktop_session: String,
     generation: i64,
     policy_revision: i64,
     target: String,
@@ -330,7 +332,8 @@ impl Session {
         file: &CheckedFile,
         workspace: &Connection,
     ) -> Result<Context> {
-        let authorized = Store::authorized_in_db(workspace, &self.id, &self.token)?;
+        let authorized =
+            Store::authorized_in_db(workspace, &self.id, &self.token, Some(&request.connection))?;
         let grant = authorized
             .grants
             .iter()
@@ -372,6 +375,7 @@ impl Session {
             names(&request.key),
             names(&request.expected),
             &grant.write_grants,
+            &grant.permit,
         ))?;
         let write_fields = grant
             .write_grants
@@ -381,6 +385,8 @@ impl Session {
             .fields
             .clone();
         Ok(Context {
+            permit: grant.permit.clone(),
+            desktop_session: grant.desktop_session.clone(),
             generation: authorized.generation,
             policy_revision: snapshot.revision,
             target,
@@ -398,24 +404,39 @@ impl Session {
             return Err(invalid("写入请求须包含 UUID，且内容不能超过 64 KiB"));
         }
         Store::authenticate_agent_key(&self.store.db()?, &self.id, &self.token)?;
-        let request_hash = json_hash(request)?;
+        let mut content = request.clone();
+        content.request_id.clear();
+        let request_hash = json_hash(&content)?;
         let session = self.write_session.as_deref().unwrap_or("http");
         // 清理超时及异常退出的 executing 状态后再读取回执。
         let mut preflight_db = self.store.db()?;
         let preflight = preflight_db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Store::expire_write_requests(&preflight)?;
+        let generation = Store::authenticate_agent_key(&preflight, &self.id, &self.token)?;
         let saved = SavedRequest::load(&preflight, &request.request_id)?;
         preflight.commit()?;
         // 终态先返回回执，不因记录已删除、目标已变化而再次执行。
         if let Some(saved) = saved {
             saved.matches(&self.id, session, &request_hash)?;
+            if saved.generation != generation {
+                return Err(denied());
+            }
             if !matches!(saved.state.as_str(), "pending" | "approved") {
                 return Ok(receipt(request, &saved.state, saved.affected));
             }
         }
         // 查询终态回执仅校验 Key。任何目标数据库访问路径仍须完整核对连接授权。
-        self.store.authorized(&self.id, &self.token)?;
-        let profile = self.store.get(&request.connection)?;
+        let mut local = self.store.db()?;
+        let auth = local.transaction()?;
+        if !Store::authorized_in_db(&auth, &self.id, &self.token, Some(&request.connection))?
+            .grants
+            .iter()
+            .any(|g| g.connection == request.connection && !g.write_grants.is_empty())
+        {
+            return Err(denied());
+        }
+        let profile = crate::store::get_profile(&auth, &request.connection)?;
+        auth.commit()?;
         if profile.read_only || profile.adapter().id != crate::AdapterId::Sqlite {
             return Err(denied());
         }
@@ -426,13 +447,24 @@ impl Session {
         let tx = workspace.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Store::expire_write_requests(&tx)?;
         let context = self.write_context(request, &database, &file, &tx)?;
+        if context.generation != generation {
+            return Err(denied());
+        }
+        // 两个编号可能在第一个提交前都曾处于待审批状态，执行已有审批也必须复查。
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_write_requests WHERE client=? AND connection=? AND request_hash=? AND id<>? AND state IN ('unknown','executing'))",params![self.id,request.connection,request_hash,request.request_id],|r|r.get::<_,bool>(0))? {
+            return Err(invalid("相同写入尚无确定结果，请核对原请求，禁止重试"));
+        }
         let mut state = "pending".to_owned();
         if let Some(saved) = SavedRequest::load(&tx, &request.request_id)? {
             saved.matches(&self.id, session, &request_hash)?;
+            if saved.generation != generation {
+                return Err(denied());
+            }
             state = saved.state;
             if matches!(state.as_str(), "pending" | "approved")
                 && (saved.generation != context.generation
                     || saved.policy_revision != context.policy_revision
+                    || saved.permit != context.permit
                     || saved.target != context.target)
             {
                 state = "invalidated".into();
@@ -450,11 +482,11 @@ impl Session {
             if count >= 20 {
                 return Err(invalid("待确认写入已达 20 条，请先处理或取消"));
             }
-            let lease: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_write_leases WHERE client=? AND connection=? AND scope_hash=? AND generation=? AND policy_revision=? AND expires_at>unixepoch() AND (session IS NULL OR session=?))", params![self.id, request.connection, context.scope_hash, context.generation, context.policy_revision, session], |r| r.get(0))?;
-            if context.mode == WritePolicy::Allow || lease {
+            let lease:Option<String>=tx.query_row("SELECT id FROM agent_write_leases WHERE client=? AND connection=? AND scope_hash=? AND generation=? AND policy_revision=? AND expires_at>unixepoch() AND session=? ORDER BY expires_at DESC LIMIT 1", params![self.id, request.connection, context.scope_hash, context.generation, context.policy_revision, session], |r| r.get(0)).optional()?;
+            if context.mode == WritePolicy::Allow || lease.is_some() {
                 state = "approved".into();
             }
-            tx.execute("INSERT INTO agent_write_requests(id,client,connection,session,request_hash,target,generation,policy_revision,scope_hash,payload,state,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,unixepoch()+300)", params![request.request_id,self.id,request.connection,session,request_hash,context.target,context.generation,context.policy_revision,context.scope_hash,serde_json::to_string(request)?,state])?;
+            tx.execute("INSERT INTO agent_write_requests(id,client,connection,session,request_hash,target,generation,policy_revision,scope_hash,payload,state,permit,lease_id,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,unixepoch()+300)", params![request.request_id,self.id,request.connection,session,request_hash,context.target,context.generation,context.policy_revision,context.scope_hash,serde_json::to_string(request)?,state,context.permit,lease])?;
         }
         if state != "approved" {
             tx.commit()?;
@@ -498,9 +530,14 @@ impl Session {
             0,
             affected.map(|n| n as i64),
         );
-        let current = self.store.authorized(&self.id, &self.token)?;
+        let current = self
+            .store
+            .authorized(&self.id, &self.token, Some(&request.connection))?;
         let current_revision = policy::policy(&self.store.db()?)?.revision;
-        if current.generation != context.generation || current_revision != context.policy_revision {
+        if current.generation != context.generation
+            || current_revision != context.policy_revision
+            || !current.grants.iter().any(|g| g.permit == context.permit)
+        {
             return Err(invalid("授权已变化，请在桌面核对原请求结果，禁止重试写入"));
         }
         Ok(receipt(request, state, affected))
@@ -527,6 +564,7 @@ impl Session {
         let checked = self.write_context(request, &transaction, file, &guard)?;
         let active: bool = guard.query_row("SELECT EXISTS(SELECT 1 FROM agent_write_requests WHERE id=? AND state='executing' AND expires_at>unixepoch())", [&request.request_id], |r| r.get(0))?;
         if !active
+            || checked.permit != context.permit
             || checked.target != context.target
             || checked.generation != context.generation
             || checked.policy_revision != context.policy_revision
@@ -544,6 +582,39 @@ impl Session {
         }
         let profile = crate::store::get_profile(&guard, &request.connection)?;
         file.verify_identity(Path::new(&profile.path))?;
+        // 工作区写锁不能冻结自然到期的许可，也不能阻止窗口断开。最后一次检查失败会回滚业务事务。
+        let final_check = self.write_context(request, &transaction, file, &guard)?;
+        if final_check.permit != context.permit
+            || final_check.target != context.target
+            || final_check.scope_hash != context.scope_hash
+            || (!context.desktop_session.is_empty()
+                && !super::desktop::valid_session(
+                    &guard,
+                    &request.connection,
+                    &context.desktop_session,
+                )?)
+        {
+            return Err(denied());
+        }
+        let current: bool = guard.query_row(
+            "SELECT EXISTS(
+            SELECT 1 FROM agent_write_requests r
+            JOIN agent_clients c ON c.id=r.client AND c.generation=r.generation AND NOT c.paused
+            JOIN agent_credentials k ON k.client=c.id
+            JOIN agent_grants g ON g.client=c.id AND g.connection=r.connection
+            WHERE r.id=? AND r.permit=? AND r.state='executing' AND r.expires_at>unixepoch()
+              AND (k.expires_at IS NULL OR k.expires_at>unixepoch())
+              AND coalesce(json_extract(g.scope,'$.expires_at')>unixepoch(),1)
+              AND (r.lease_id IS NULL OR EXISTS(SELECT 1 FROM agent_write_leases l
+                 WHERE l.id=r.lease_id AND l.expires_at>unixepoch() AND l.session=r.session
+                   AND l.scope_hash=r.scope_hash AND l.client=r.client AND l.connection=r.connection
+                   AND l.generation=r.generation AND l.policy_revision=r.policy_revision)))",
+            params![request.request_id, context.permit],
+            |r| r.get(0),
+        )?;
+        if !current {
+            return Err(denied());
+        }
         transaction
             .commit()
             .map_err(|_| crate::Error::GridCommitUnknown)?;
@@ -559,6 +630,17 @@ impl Session {
         let mut db = self.store.db()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Store::expire_write_requests(&tx)?;
+        let generation = Store::authenticate_agent_key(&tx, &self.id, &self.token)?;
+        let saved = SavedRequest::load(&tx, id)?;
+        if !saved.is_some_and(|saved| {
+            saved.client == self.id
+                && saved.generation == generation
+                && saved.session == self.write_session.as_deref().unwrap_or("http")
+        }) {
+            // 归属不符只拒绝读取/取消；已经到期的请求仍应清除载荷。
+            tx.commit()?;
+            return Err(denied());
+        }
         if cancel {
             tx.execute("UPDATE agent_write_requests SET state='canceled',payload=NULL WHERE id=? AND client=? AND state IN ('pending','approved')", params![id,self.id])?;
         }
@@ -583,6 +665,7 @@ impl Session {
 }
 
 struct SavedRequest {
+    permit: String,
     client: String,
     session: String,
     hash: String,
@@ -594,9 +677,9 @@ struct SavedRequest {
 }
 impl SavedRequest {
     fn load(db: &Connection, id: &str) -> Result<Option<Self>> {
-        Ok(db.query_row("SELECT client,session,request_hash,target,generation,policy_revision,state,affected FROM agent_write_requests WHERE id=?", [id], |r| {
+        Ok(db.query_row("SELECT client,session,request_hash,target,generation,policy_revision,state,affected,permit FROM agent_write_requests WHERE id=?", [id], |r| {
             let affected: Option<i64> = r.get(7)?;
-            Ok(Self { client:r.get(0)?,session:r.get(1)?,hash:r.get(2)?,target:r.get(3)?,generation:r.get(4)?,policy_revision:r.get(5)?,state:r.get(6)?,affected:affected.and_then(|n| u64::try_from(n).ok()) })
+            Ok(Self { permit:r.get(8)?,client:r.get(0)?,session:r.get(1)?,hash:r.get(2)?,target:r.get(3)?,generation:r.get(4)?,policy_revision:r.get(5)?,state:r.get(6)?,affected:affected.and_then(|n| u64::try_from(n).ok()) })
         }).optional()?)
     }
     fn matches(&self, client: &str, session: &str, hash: &str) -> Result<()> {
@@ -732,12 +815,48 @@ impl Store {
         db.execute("UPDATE agent_write_requests SET state='expired',payload=NULL WHERE state IN ('pending','approved') AND expires_at<=unixepoch()", [])?;
         // 异常退出时将陈旧执行中请求标为未知，防止重放。
         db.execute("UPDATE agent_write_requests SET state='unknown',payload=NULL WHERE state='executing' AND execution_started_at<=unixepoch()-300", [])?;
-        db.execute("UPDATE agent_write_requests SET state='invalidated',payload=NULL WHERE state IN ('pending','approved') AND (generation<>(SELECT generation FROM agent_clients WHERE id=client) OR policy_revision<>(SELECT policy_revision FROM agent_policy WHERE id=1))", [])?;
+        for (id, valid) in Self::queued_permissions(db, false)? {
+            if !valid {
+                db.execute("UPDATE agent_write_requests SET state='invalidated',payload=NULL WHERE id=? AND state IN ('pending','approved')", [id])?;
+            }
+        }
         db.execute(
             "DELETE FROM agent_write_leases WHERE expires_at<=unixepoch()",
             [],
         )?;
         Ok(())
+    }
+
+    // 按 Key 复用一次本地判定，不读请求正文，也不探测业务库。断开后另一窗口
+    // 可以继续接新请求，但不能接管旧审批；permit 包含原会话、目标和权限版本。
+    fn queued_permissions(db: &Connection, pending_only: bool) -> Result<Vec<(String, bool)>> {
+        let mut stmt=db.prepare("SELECT r.id,r.client,r.permit,
+            r.expires_at>unixepoch() AND r.generation=c.generation AND r.policy_revision=p.policy_revision
+            FROM agent_write_requests r JOIN agent_clients c ON c.id=r.client JOIN agent_policy p ON p.id=1
+            WHERE r.state='pending' OR (NOT ? AND r.state='approved') ORDER BY r.client")?;
+        let mut rows = stmt.query([pending_only])?;
+        let mut last = None;
+        let mut permits = std::collections::HashSet::new();
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let client: String = row.get(1)?;
+            if last.as_ref() != Some(&client) {
+                permits = Self::write_permits(db, &client)?;
+                last = Some(client);
+            }
+            let valid = row.get::<_, bool>(3)? && permits.contains(&row.get::<_, String>(2)?);
+            result.push((row.get(0)?, valid));
+        }
+        Ok(result)
+    }
+
+    pub fn pending_agent_write_count(&self) -> Result<i64> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        Ok(Self::queued_permissions(&tx, true)?
+            .iter()
+            .filter(|(_, valid)| *valid)
+            .count() as i64)
     }
 
     pub fn pending_agent_writes(&self) -> Result<Vec<PendingWrite>> {
@@ -807,6 +926,14 @@ impl Store {
         Self::expire_write_requests(&tx)?;
         let row: Option<DecisionContext> = tx.query_row("SELECT r.client,r.connection,r.scope_hash,r.session FROM agent_write_requests r JOIN agent_clients c ON c.id=r.client JOIN agent_credentials k ON k.client=c.id JOIN agent_grants g ON g.client=c.id AND g.connection=r.connection WHERE r.id=? AND r.state='pending' AND r.target=? AND r.generation=? AND c.generation=r.generation AND r.policy_revision=? AND (SELECT policy_revision FROM agent_policy WHERE id=1)=r.policy_revision AND NOT c.paused AND (k.expires_at IS NULL OR k.expires_at>unixepoch()) AND (json_extract(g.scope,'$.expires_at') IS NULL OR json_extract(g.scope,'$.expires_at')>unixepoch())", params![id,target,generation,policy_revision], |r| Ok(DecisionContext { client:r.get(0)?,connection:r.get(1)?,scope_hash:r.get(2)?,session:r.get(3)? })).optional()?;
         let row = row.ok_or_else(|| invalid("请求、授权或目标已改变，请刷新后核对"))?;
+        let current = Store::authorized_for_client(&tx, &row.client, Some(&row.connection))?
+            .grants
+            .into_iter()
+            .find(|g| g.connection == row.connection && !g.write_grants.is_empty())
+            .ok_or_else(denied)?;
+        if SavedRequest::load(&tx, id)?.ok_or_else(denied)?.permit != current.permit {
+            return Err(denied());
+        }
         if matches!(decision, WriteDecision::Default) {
             let (parent, parent_revision, _) =
                 Store::parent_scope_policy(&tx, &row.client, "connection", &row.connection)?;
@@ -839,7 +966,15 @@ impl Store {
                 [],
                 |r| r.get(0),
             )?;
-            tx.execute("UPDATE agent_write_requests SET generation=?,policy_revision=?,state='approved' WHERE id=? AND state='pending'", params![generation,policy_revision,id])?;
+            tx.execute("UPDATE agent_policy SET revision=revision+1", [])?;
+            let updated = Store::authorized_for_client(&tx, &row.client, Some(&row.connection))?
+                .grants
+                .into_iter()
+                .find(|g| {
+                    g.connection == row.connection && g.desktop_session == current.desktop_session
+                })
+                .ok_or_else(denied)?;
+            tx.execute("UPDATE agent_write_requests SET generation=?,policy_revision=?,permit=?,state='approved' WHERE id=? AND state='pending'", params![generation,policy_revision,updated.permit,id])?;
             tx.execute("INSERT INTO agent_changes(client,connection,operation) VALUES(?,?,'设置此 Key 此连接默认允许 Agent 写入')", params![row.client,row.connection])?;
             tx.commit()?;
             return Ok(());
@@ -854,7 +989,9 @@ impl Store {
             _ => None,
         };
         if let Some(seconds) = seconds {
-            tx.execute("INSERT INTO agent_write_leases(id,client,request_id,connection,scope_hash,generation,policy_revision,session,expires_at) VALUES(?,?,?,?,?,?,?,?,unixepoch()+?)", params![Uuid::new_v4().to_string(),row.client,id,row.connection,row.scope_hash,generation,policy_revision,matches!(decision,WriteDecision::Session).then_some(row.session),seconds])?;
+            let lease_id = Uuid::new_v4().to_string();
+            tx.execute("UPDATE agent_write_requests SET lease_id=?,expires_at=min(expires_at,unixepoch()+?) WHERE id=?",params![lease_id,seconds,id])?;
+            tx.execute("INSERT INTO agent_write_leases(id,client,request_id,connection,scope_hash,generation,policy_revision,session,expires_at) VALUES(?,?,?,?,?,?,?,?,unixepoch()+?)", params![lease_id,row.client,id,row.connection,row.scope_hash,generation,policy_revision,row.session,seconds])?;
         }
         let state = if matches!(decision, WriteDecision::Deny) {
             "denied"
@@ -1149,6 +1286,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tray_count_is_read_only_and_excludes_invalid_and_expired_requests() {
+        let (_directory, store, session, profile) =
+            fixture(WritePolicy::Confirm, WritePolicy::Confirm).await;
+        let request = update(&profile, &Uuid::new_v4().to_string(), "new");
+        assert_eq!(session.write_records(&request).unwrap().state, "pending");
+        let mut db = store.db().unwrap();
+        let lock = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        assert_eq!(store.pending_agent_write_count().unwrap(), 1);
+        lock.rollback().unwrap();
+        for (invalidate, restore) in [
+            ("generation=generation+1", "generation=generation-1"),
+            (
+                "policy_revision=policy_revision+1",
+                "policy_revision=policy_revision-1",
+            ),
+            ("expires_at=unixepoch()-1", "expires_at=unixepoch()+60"),
+        ] {
+            db.execute(&format!("UPDATE agent_write_requests SET {invalidate}"), [])
+                .unwrap();
+            assert_eq!(store.pending_agent_write_count().unwrap(), 0);
+            db.execute(&format!("UPDATE agent_write_requests SET {restore}"), [])
+                .unwrap();
+            assert_eq!(store.pending_agent_write_count().unwrap(), 1);
+        }
+    }
+
+    #[tokio::test]
     async fn queue_maintenance_without_pending_requests() {
         let (_directory, store, session, profile) =
             fixture(WritePolicy::Confirm, WritePolicy::Confirm).await;
@@ -1382,6 +1548,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn receipt_ownership_and_deleted_target_do_not_allow_replay() {
+        let (_dir, store, session, profile) =
+            fixture(WritePolicy::Confirm, WritePolicy::Confirm).await;
+        let http = Session::new(store.clone(), session.id.clone(), session.token.clone());
+        let peer = Session::stdio(store.clone(), session.id.clone(), session.token.clone());
+        let request = update(&profile, &Uuid::new_v4().to_string(), "new");
+        assert_eq!(session.write_records(&request).unwrap().state, "pending");
+        for other in [&http, &peer] {
+            assert!(
+                other
+                    .write_request_status(&request.request_id, false)
+                    .is_err()
+            );
+            assert!(
+                other
+                    .write_request_status(&request.request_id, true)
+                    .is_err()
+            );
+            assert!(other.write_records(&request).is_err());
+        }
+        assert_eq!(store.pending_agent_write_count().unwrap(), 1);
+        let second = update(&profile, &Uuid::new_v4().to_string(), "other");
+        assert_eq!(http.write_records(&second).unwrap().state, "pending");
+        let db = store.db().unwrap();
+        db.execute(
+            "UPDATE agent_write_requests SET state='executing',payload=NULL WHERE id=?",
+            [&second.request_id],
+        )
+        .unwrap();
+        store.delete(&profile.id).unwrap();
+        store
+            .manage_agent_client(
+                &session.id,
+                store.agent_clients().unwrap()[0].generation,
+                policy::ClientAction::Revoke,
+                None,
+            )
+            .unwrap();
+        for (id, state) in [
+            (&request.request_id, "invalidated"),
+            (&second.request_id, "unknown"),
+        ] {
+            assert!(db.query_row("SELECT state=? AND payload IS NULL AND request_hash<>'' FROM agent_write_requests WHERE id=?",params![state,id],|r|r.get::<_,bool>(0)).unwrap());
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn disconnect_during_sqlite_update_rolls_back_and_retires_original_queue() {
+        use crate::agent::{decision::Rule, desktop};
+        let (_dir, store, session, profile) =
+            fixture(WritePolicy::Confirm, WritePolicy::Confirm).await;
+        let rule:Rule=serde_json::from_value(serde_json::json!({"kind":"global","id":"","operate":{"mode":"connected","connections":[],"groups":[]},"deny":false,"byName":false,"futureFields":false})).unwrap();
+        store
+            .change_agent_rule(rule, store.agent_policy().unwrap().state_revision, true)
+            .unwrap();
+        let open = || desktop::Session::open(&store, &profile.id, profile.revision().unwrap());
+        let mut original = open().await.unwrap().unwrap();
+        let mut lease = Some(original.activate(&store, "original").unwrap());
+        let mut other = open().await.unwrap().unwrap();
+        let _other_lease = other.activate(&store, "other").unwrap();
+        let request = update(&profile, &Uuid::new_v4().to_string(), "new");
+        assert_eq!(session.write_records(&request).unwrap().state, "pending");
+        let pending = &store.pending_agent_writes().unwrap()[0];
+        store
+            .decide_agent_write(
+                &request.request_id,
+                &pending.target,
+                pending.generation,
+                pending.policy_revision,
+                WriteDecision::Once,
+            )
+            .unwrap();
+        let queued = update(&profile, &Uuid::new_v4().to_string(), "queued");
+        assert_eq!(session.write_records(&queued).unwrap().state, "pending");
+        let ws = store.db().unwrap();
+        let mut db = Connection::open(&profile.path).unwrap();
+        let file = CheckedFile::open(Path::new(&profile.path)).unwrap();
+        let context = session.write_context(&request, &db, &file, &ws).unwrap();
+        assert_eq!(ws.execute("UPDATE agent_write_requests SET state='executing',payload=NULL WHERE id=? AND state='approved'",[&request.request_id]).unwrap(),1);
+        // SQLite 已实际更新行、尚未 COMMIT 时，窗口释放原生撤销句柄。另一窗口仍在线。
+        let observed = Arc::new(AtomicBool::new(false));
+        let hit = observed.clone();
+        db.update_hook(Some(
+            move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+                if table == "items" {
+                    drop(lease.take());
+                    hit.store(true, Ordering::SeqCst);
+                }
+            },
+        ))
+        .unwrap();
+        assert!(
+            session
+                .execute_sqlite_write(&request, &mut db, &file, &context)
+                .is_err()
+        );
+        assert!(observed.load(Ordering::SeqCst));
+        assert_eq!(
+            db.query_row("SELECT name FROM items WHERE id=1", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "old"
+        );
+        assert!(session.read_permit(&profile.id).is_ok());
+        assert_eq!(store.pending_agent_write_count().unwrap(), 0);
+        assert!(store.pending_agent_writes().unwrap().is_empty());
+        assert_eq!(
+            session
+                .write_request_status(&queued.request_id, false)
+                .unwrap()
+                .state,
+            "invalidated"
+        );
+    }
+
+    #[tokio::test]
     async fn expired_or_canceled_requests_cannot_be_replayed() {
         let (_directory, store, session, profile) =
             fixture(WritePolicy::Confirm, WritePolicy::Confirm).await;
@@ -1459,6 +1742,9 @@ mod tests {
             .unwrap();
         assert_eq!(aged, 1);
         assert_eq!(session.write_records(&request).unwrap().state, "unknown");
+        let mut duplicate = request.clone();
+        duplicate.request_id = Uuid::new_v4().to_string();
+        assert!(session.write_records(&duplicate).is_err());
         assert_eq!(name(), "old");
     }
 

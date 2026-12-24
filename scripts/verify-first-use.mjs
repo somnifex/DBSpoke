@@ -1,8 +1,9 @@
-// 由 verify-windows-workbench.mjs 在全新调试工作区中调用。仅使用合成夹具和一次性 MCP 密钥。
+// 由 verify-windows-workbench.mjs 在全新隔离工作区中调用。仅使用合成夹具和一次性 MCP 密钥。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
 export function httpClient(endpoint, key) {
@@ -118,7 +119,7 @@ export function mcpUi(page, button) {
     await dialog.getByLabel('密钥名称').fill(name);
     await button(dialog, '创建密钥').click();
     await title(name).waitFor();
-    await area.getByText('本地授权有效 0 / 0 个连接', { exact: true }).waitFor();
+    await area.getByText('已保存 0 个连接的精确清单', { exact: true }).waitFor();
     assert.equal(await area.getByLabel('密钥', { exact: true }).count(), 0);
     await button(area, '接入配置').click();
     await masked();
@@ -149,7 +150,7 @@ export function mcpUi(page, button) {
 }
 
 export async function verifyFirstUse({ runDesktop, prepare, read, button, catalogTables }) {
-  const samples = execFileSync('python', ['-X', 'utf8', 'scripts/prepare-first-use.py'], {
+  const samples = execFileSync('python', ['-X', 'utf8', fileURLToPath(new URL('./prepare-first-use.py', import.meta.url))], {
     encoding: 'utf8', windowsHide: true,
   }).trim();
   const orders = join(samples, '订单甲.sqlite');
@@ -164,12 +165,12 @@ export async function verifyFirstUse({ runDesktop, prepare, read, button, catalo
 
   async function edit(page, ui) {
     await ui.select(keyName);
-    await click(ui.area, '添加授权');
+    await click(ui.area, '添加精确授权');
     const row = ui.area.locator('.mc-pick-row').filter({ hasText: '订单甲' });
     await row.getByRole('checkbox').check();
     await click(ui.area, '配置权限');
     const access = page.locator('.agent-dialog');
-    await access.getByRole('heading', { name: '订单甲', exact: true }).waitFor();
+    await access.getByRole('heading', { name: '订单甲 · 精确授权', exact: true }).waitFor();
     await access.locator('form').waitFor();
     return access;
   }
@@ -228,7 +229,7 @@ export async function verifyFirstUse({ runDesktop, prepare, read, button, catalo
 
       const call = httpClient(endpoint, key);
       await ui.go('密钥');
-      await call('list_connections', {}, 'denied');
+      assert.deepEqual((await call('list_connections')).connections, []);
       assert.deepEqual(state(), [[1, 1, 1, 0]]);
 
       const access = await edit(page, ui);
@@ -239,9 +240,10 @@ export async function verifyFirstUse({ runDesktop, prepare, read, button, catalo
         await access.locator('.connection-feedback .success').waitFor();
         await access.locator('fieldset:enabled').waitFor();
       }
-      async function setDefault(rule) {
+      async function setCeiling(level) {
         await ui.openSettings();
-        await click(ui.settings.getByRole('group', { name: '全局默认权限' }), rule);
+        const ceiling = ui.settings.getByLabel('所有连接的权限上限');
+        await ceiling.selectOption(level);
         await click(confirm, '确认应用');
         await ui.settings.getByText('全局设置已保存', { exact: true }).waitFor();
       }
@@ -311,18 +313,77 @@ export async function verifyFirstUse({ runDesktop, prepare, read, button, catalo
       await ui.manage(keyName, '重置密钥');
       await call('list_connections', {}, 'inactive');
       const rotated = httpClient(endpoint, await ui.reveal());
-      await setDefault('禁止访问');
+      const savedScope = () => read('SELECT id,scope FROM agent_grants');
+      const originalScope = savedScope();
+      assert.equal(originalScope.length, 1);
       await checkScope(rotated);
+      await setCeiling('deny');
+      assert.deepEqual((await rotated('list_connections')).connections, []);
+      const request = { ...target, fields: ['id'], limit: 1 };
+      await rotated('read_records', request, 'denied');
+      assert.deepEqual(savedScope(), originalScope);
+      await setCeiling('query');
+      await checkScope(rotated);
+      assert.deepEqual(savedScope(), originalScope);
+      console.log('PASS 全局上限暂时阻止读取，放宽后原精确清单仍可用');
       await ui.select(keyName);
       await click(grant, '编辑');
-      await access.locator('.grant-limits summary').click();
-      await click(access, '跟随上级');
+      await click(access, '查看结构');
+      await apply();
+      assert.deepEqual(savedScope(), originalScope);
+      assert.deepEqual((await rotated('describe_object', target)).fields.map(f => f.name), ['id']);
+      await rotated('read_records', request, 'denied');
+      await click(access, '查询数据');
+      await apply();
+      assert.deepEqual(savedScope(), originalScope);
+      await checkScope(rotated);
+      console.log('PASS 连接临时收紧保留精确清单，仅结构时拒绝记录读取，恢复后原字段可读');
+      await click(access, '禁止访问');
       await apply();
       await click(access, '关闭 MCP 权限');
-      await rotated('list_connections', {}, 'denied');
-      await setDefault('查看结构');
-      await rotated('list_connections', {}, 'denied');
-      console.log('PASS 独立策略保留授权，跟随禁止后放宽默认值不恢复范围');
+      assert.deepEqual(savedScope(), []);
+      await setCeiling('structure');
+      await setCeiling('query');
+      assert.deepEqual((await rotated('list_connections')).connections, []);
+      await rotated('read_records', request, 'denied');
+      console.log('PASS 明确撤销后放宽上限不恢复连接访问或记录读取');
+
+      // 两个库都符合新预设，但明确撤权的订单甲不应在模拟视角或实际列表中复活。
+      await ui.select(keyName);
+      await click(ui.area, '编辑密钥动态规则');
+      const rule = page.getByRole('dialog', { name: '动态权限', exact: true });
+      await rule.getByLabel('操作范围', { exact: true }).selectOption('connected');
+      await rule.getByLabel('读取预设').selectOption('query');
+      await rule.getByLabel(/确认按名称查询/).check();
+      await click(rule, '预览并应用');
+      await confirm.getByText(/预览动态权限/).waitFor();
+      assert.deepEqual((await rotated('list_connections')).connections, [], '预览不能提前生效');
+      await click(confirm, '确认应用');
+      await ui.area.getByText('动态权限已保存').waitFor();
+      await click(ui.area, '模拟此密钥');
+      const decisions = ui.area.locator('.mc-decision');
+      await decisions.filter({ hasText: '订单乙' }).getByText(/仅列出/).waitFor();
+      assert.equal(await decisions.count(), 1);
+      const list = async view => (await rotated('list_connections', { view })).connections.map(c => [c.id, c.read]);
+      assert.deepEqual(await list('saved'), [[other, 'list']]);
+      assert.deepEqual(await list('connected'), []);
+      const second = { ...request, connection: other };
+      await rotated('read_records', second, 'denied');
+      await ui.close();
+      await page.getByText('订单乙', { exact: true }).filter({visible:true}).first().click();
+      const tools = page.locator('.connection-tools');
+      await click(tools, '连接');
+      await tools.getByText('本窗口已连接').waitFor();
+      assert.deepEqual(await list('connected'), [[other, 'query']]);
+      const result = await rotated('read_records', { ...second, sort: [{field:'id'}] });
+      assert.equal(String(result.rows[0][0].value), '201');
+      await click(tools, '断开');
+      await tools.getByText('本窗口未连接').waitFor();
+      assert.deepEqual(await list('connected'), []);
+      await rotated('read_records', second, 'denied');
+      assert.deepEqual(savedScope(), []);
+      console.log('PASS 动态预览不提前生效，密钥视角与 HTTP 一致，在线方可读订单乙，明确撤权的订单甲仍不可见');
+      await ui.open();
       await ui.manage(keyName, '撤销密钥');
       await rotated('list_connections', {}, 'inactive');
       await disable(page, ui);
@@ -336,7 +397,7 @@ export async function verifyFirstUse({ runDesktop, prepare, read, button, catalo
           await ui.open();
           if (state()[0][1]) await ui.manage(keyName, '撤销密钥');
           await disable(page, ui);
-        });
+        }, samples);
       }
     } catch (cleanup) {
       throw new AggregateError([error, cleanup], '首次使用检查及清理未完成');
@@ -346,9 +407,9 @@ export async function verifyFirstUse({ runDesktop, prepare, read, button, catalo
   for (const [path, bytes] of original) assert(bytes.equals(readFileSync(path)), '首次使用样例发生变化');
   assert.deepEqual(read(`SELECT operation,succeeded,count(*),coalesce(sum(returned_rows),0) FROM agent_audit
     GROUP BY operation,succeeded ORDER BY operation,succeeded`), [
-    ['describe_object', 1, 4, 0], ['list_connections', 1, 4, 0],
-    ['list_objects', 0, 2, 0], ['list_objects', 1, 4, 0],
-    ['read_records', 0, 1, 0], ['read_records', 1, 4, 8],
+    ['describe_object', 1, 7, 0], ['list_connections', 1, 14, 0],
+    ['list_objects', 0, 2, 0], ['list_objects', 1, 6, 0],
+    ['read_records', 0, 6, 0], ['read_records', 1, 7, 13],
   ]);
   assert.deepEqual(read('SELECT count(*) FROM retired_agent_keys'), [[0]]);
   console.log('PASS 签发、重复复制、复制失败遮挡、精准授权、暂停/撤销和草稿保护，测试样例保持不变');

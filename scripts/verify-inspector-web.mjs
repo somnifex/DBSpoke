@@ -99,12 +99,12 @@ export async function verifyInspectorWeb(chromium, entry, endpoint, token) {
     console.log('PASS MCP Inspector Web 添加本机 HTTP 地址、认证请求头和握手');
     step = '检查工具';
     await page.getByText('Tools', { exact: true }).first().click();
-    const tools = ['list_connections', 'list_objects', 'describe_object', 'read_records',
+    const tools = ['list_connections', 'list_namespaces', 'list_objects', 'describe_object', 'read_records',
       'write_records', 'write_request_status', 'cancel_write_request'];
     for (const name of tools) {
       await page.getByText(name, { exact: true }).first().waitFor();
     }
-    console.log('PASS MCP Inspector Web 发现四个读取工具及三个写入和请求管理工具');
+    console.log('PASS MCP Inspector Web 发现五个读取工具及三个写入和请求管理工具');
     step = '核对可见连接';
     await page.getByText('list_connections', { exact: true }).first().click();
     await button('Execute Tool').click();

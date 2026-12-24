@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { SearchInput } from './SearchInput';
 import { isImeKey } from './ime';
 import { useQueryTasks } from './useQueryTasks';
-import { Bot, Database, FileCode, History, PanelLeft, Play, Plus, RefreshCw, Search, Settings, Settings2, Square, Star, Table2, X } from 'lucide-react';
+import { Bot, Database, FileCode, History, PanelLeft, Play, Plus, Search, Settings, Settings2, Square, Star, Table2, X } from 'lucide-react';
+import { DesktopConnection } from './DesktopConnection';
 import type { EditorView } from '@codemirror/view';
 import type { McpLocation } from './McpWorkspace';
 import { Settings as SettingsPanel, SettingsFeedback, type SettingsPage } from './Settings';
@@ -137,7 +138,7 @@ function App() {
   const { theme, recent: recentConnectionIds, sidebarOpen, resultsSize, labels } = value;
   const [limit, setLimit] = useState(sidebarLimit);
   const sidebarWidth = Math.min(limit, value.sidebarWidth);
-  const mcpExit = useRef<{ leave: () => void; busy: boolean; reason: string } | null>(null);
+  const mcpExit = useRef<{ leave: () => void; navigate: (next: McpLocation) => void; busy: boolean; reason: string } | null>(null);
   const [mcp, setMcp] = useState(false);
   const [pendingWrites, setPendingWrites] = useState(0);
   const mcpLocation = useRef<McpLocation>({ page: 'keys' });
@@ -187,7 +188,6 @@ function App() {
   const [samplePath, setSamplePath] = useState('');
   const [picking, setPicking] = useState(false);
   const queryNumber = useRef(0);
-  const [reconnectState, setReconnectState] = useState<Record<string, { revision: string; pending: boolean; error?: string }>>({});
   const [visited, setVisited] = useState<string[]>([]);
   const [notice, setNotice] = useState('');
   const [dialog, setDialog] = useState<{ profile: Profile | null; refresh?: number }>();
@@ -254,7 +254,6 @@ function App() {
   const matchesTarget = (profile: Profile) => profiles.some(item => item.id === profile.id && item.sqlRevision === profile.sqlRevision);
   const selectedProfile = profiles.find((item) => item.id === connection);
   const selectedRevision = selectedProfile && profileRevision(selectedProfile);
-  const reconnect = reconnectState[connection]?.revision === selectedRevision ? reconnectState[connection] : undefined;
   const renameTarget = tabs.find(t => t.id === renaming);
   const fileBusy = picking || tabs.some(t => t.saving);
   const targetAdapter = adapters.find(({ id }) => target && id === profileAdapter(target));
@@ -302,7 +301,13 @@ function App() {
     const notices = statuses.filter(item => item.reason).map(item => `${item.name} · ${item.reason}`);
     if (prefs.error && prefs.ready) notices.push('偏好设置尚未保存');
     if (mcpExit.current?.reason) notices.push(mcpExit.current.reason);
-    return {busy:!!mcpExit.current?.busy || prefs.saving || picking || statuses.some(item => item.busy), reason:notices.join('\n'), rollback:async () => {
+    return {transaction:tabs.some(tab => tab.inTransaction), navigate:page => {
+      if (page === 'settings') { setSettings('general'); return; }
+      const next: McpLocation = {page: page === 'http' ? 'settings' : 'approvals'};
+      if (mcpExit.current) { mcpExit.current.navigate(next); return; }
+      mcpLocation.current = next;
+      openMcp();
+    }, busy:!!mcpExit.current?.busy || prefs.saving || picking || statuses.some(item => item.busy), reason:notices.join('\n'), rollback:async () => {
       for (const item of tabs.filter(tab => tab.inTransaction)) {
         try { await api.closeQueryTab(item.id); }
         catch (failure) {
@@ -313,7 +318,7 @@ function App() {
         patchTab(item.id,{inTransaction:false, transactionAborted:false});
       }
     }};
-  },setNotice);
+  },setNotice,prefs);
   const activeProfile = nativeProfile ?? tableView?.profile ?? (targetAvailable ? liveTarget : target) ?? selectedProfile;
   const activeEnvironment = activeProfile && (activeProfile.sqlRevision && !matchesTarget(activeProfile) ? '原目标已失效' : labels[activeProfile.id]?.environment);
   const production = isProduction(activeEnvironment);
@@ -439,23 +444,6 @@ function App() {
       // 只有未修改的连接表单能进入权限页。返回时用本次侧栏快照重建表单，清除旧目标的输入和确认状态。
       setDialog({ profile: latest, refresh: profileRead.current });
     }
-  }
-
-  async function reconnectSelected() {
-    if (!selectedProfile || !selectedRevision || reconnect?.pending) return;
-    const id = selectedProfile.id;
-    const revision = selectedRevision;
-    const pending = { revision, pending: true };
-    setReconnectState((items) => ({ ...items, [id]: pending }));
-    let error: string | undefined;
-    try {
-      await api.reconnect(id, revision);
-      refreshCatalog(id);
-    } catch (failure) {
-      error = String(failure);
-    }
-    setReconnectState((items) => items[id] === pending
-      ? { ...items, [id]: { revision, pending: false, error } } : items);
   }
 
   function newTab(profile: Profile, {title, text = '', schema, fileName}: Partial<Pick<Tab, 'title' | 'text' | 'schema' | 'fileName'>> = {}) {
@@ -696,10 +684,8 @@ function App() {
         })}
       </div>
       <div ref={setDirectory} className="native-directory"/>
-      {selectedProfile && selectedRevision && <div className="connection-tools">
-        <button type="button" aria-disabled={reconnect?.pending} onClick={() => void reconnectSelected()}><RefreshCw size={14} />重新连接</button>
-        <p role="status" className={reconnect?.error ? 'error' : undefined}>{reconnect?.pending ? '正在连接…' : reconnect?.error ?? (reconnect ? '重连成功' : '')}</p>
-      </div>}
+      {selectedProfile && selectedRevision && <DesktopConnection key={connection + ':' + selectedRevision}
+        id={connection} revision={selectedRevision} refresh={refreshCatalog}/>}
       {profiles.filter((item) => !item.meilisearch && !item.redis && visited.includes(item.id)).map((item) => <ObjectTree
         key={item.id + ':' + item.sqlRevision} profile={item} revision={catalogRevisions[item.id] ?? 0} active={item.id === connection}
         canOpen reload={async () => !!(await refreshProfiles())} refresh={() => refreshCatalog(item.id)} open={(object, trigger) => {
@@ -902,7 +888,6 @@ function App() {
         return {recent: recent.filter(item => item !== id), labels: next};
       });
       if (nativeId === id) setNativeId('');
-      setReconnectState(({ [id]: _removed, ...items }) => items);
       if (connection === id) setConnection('');
       setDialog(undefined);
     }} />}

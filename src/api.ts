@@ -3,7 +3,10 @@ import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 export interface ConnectionLabel { group: string; environment: string; favorite: boolean }
 export interface GrantTemplate { name: string; durationSeconds: number | null; pageLimit: number; pageKib: number; timeoutSeconds: number }
 export interface HistoryPage<T> { entries: T[]; hasMore: boolean }
+export interface StartupStatus { enabled: boolean; registered: boolean; notice: string | null }
 export interface Preferences {
+  silentAutoStart: boolean; closeBehavior: 'exit' | 'tray' | 'ask';
+  minimizeToTray: boolean; alwaysShowTrayIcon: boolean; backgroundReminder: boolean;
   theme: 'system' | 'light' | 'dark';
   density: 'compact' | 'comfortable';
   fontSize: number; uiFontSize: number; tabSize: number; wrapLines: boolean; reduceMotion: boolean;
@@ -110,6 +113,21 @@ export interface AgentObjectGrant { name: string; schema?: string | null; fields
 export interface AgentProfile { id: string; name: string; groupId: string | null; adapter: Adapter; revision: string }
 export interface AgentGroup { id: string; name: string; revision: number; connections: number }
 export type Access = 'deny' | 'structure' | 'query';
+export type AgentRead = 'off' | 'list' | 'structure' | 'query';
+export interface AgentSelection {
+  mode: 'all' | 'connected' | 'selected' | 'none';
+  groups: string[]; connections: string[];
+}
+export interface AgentRule {
+  client: string | null; kind: 'global' | 'key' | 'group' | 'connection'; id: string;
+  visible: AgentSelection | null; operate: AgentSelection | null; read: AgentRead | null;
+  deny: boolean; byName: boolean; futureFields: boolean; confirmTarget?: boolean;
+}
+export interface AgentDecision {
+  client: string; connection: string; read: AgentRead; visible: boolean;
+  connected: boolean; unknown: boolean; source: string; reason: string; verified: boolean;
+}
+export interface AgentRules { revision: number; rules: AgentRule[]; decisions: AgentDecision[] }
 export type AgentWritePolicy = 'disabled' | 'confirm' | 'allow';
 export type AgentWriteAction = 'insert' | 'update' | 'delete';
 export interface AgentWriteGrant { object: string; actions: AgentWriteAction[]; fields: string[] }
@@ -220,7 +238,10 @@ type QueryProgress = { kind: 'registered' } | { kind: 'executing' }
   | { kind: 'rows'; index: number; columns: string[]; rows: Cell[][] };
 
 export const desktop = isTauri();
+export const windowsDesktop = desktop && /Windows/.test(navigator.userAgent);
 export const api = {
+  startupStatus: () => invoke<StartupStatus>('startup_status'),
+  setStartup: (enabled: boolean) => invoke<StartupStatus>('set_startup', { enabled }),
   preferences: () => invoke<{ preferences: Preferences; revision: number }>('load_preferences'),
   savePreferences: (preferences: Preferences, revision: number) => invoke<number>('save_preferences', { preferences, revision }),
   adapters: () => invoke<Adapter[]>('list_adapters'),
@@ -286,6 +307,8 @@ export const api = {
   deleteAgentGroup: (id: string, revision: number) => invoke<void>('delete_agent_group', { id, revision }),
   agentClients: () => invoke<ClientInfo[]>('list_agent_clients'),
   agentPolicy: () => invoke<PolicySnapshot>('agent_policy'),
+  agentRules: () => invoke<AgentRules>('agent_rules'),
+  changeAgentRule: (rule: AgentRule, revision: number, apply: boolean) => invoke<AgentRules>('change_agent_rule', {rule, revision, apply}),
   changePolicy: (settings: AgentPolicy, revision: number, apply: boolean) => invoke<PolicyImpact[]>('change_agent_policy', { settings, revision, apply }),
   changeRule: (connection: string, target: string, rule: ConnectionRule, apply: boolean) => invoke<PolicyImpact[]>('change_connection_rule', { connection, target, rule, apply }),
   scopePolicy: (client: string, scopeType: 'group' | 'connection', scopeId: string) => invoke<ScopePolicySnapshot>('agent_scope_policy', { client, scopeType, scopeId }),

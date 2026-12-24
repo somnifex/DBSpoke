@@ -7,6 +7,7 @@ use dbspoke_core::{
     Driver, FileDriver, NetworkInput, ProfileInput, Store,
     agent::{
         ObjectGrant, Pairing,
+        decision::{Mode, Rule, Selection},
         write::{WriteAction, WriteDecision, WriteGrant, WritePolicy},
     },
     duck, parse_network_uri,
@@ -68,6 +69,69 @@ fn rejected(response: &Value) {
         response.get("error").is_some() || response["result"]["isError"] == true,
         "{response}"
     );
+}
+
+fn key_visibility(store: &Store, client: &str, mode: Option<Mode>) {
+    let rule = Rule {
+        client: Some(client.into()),
+        kind: "key".into(),
+        id: String::new(),
+        visible: mode.map(|mode| Selection {
+            mode,
+            groups: vec![],
+            connections: vec![],
+        }),
+        operate: None,
+        read: None,
+        deny: false,
+        by_name: false,
+        future_fields: false,
+        confirm_target: false,
+    };
+    store
+        .change_agent_rule(rule, store.agent_rules().unwrap().revision, true)
+        .unwrap();
+}
+
+fn business_error(response: &Value) -> &Value {
+    assert!(response.get("error").is_none(), "{response}");
+    let result = &response["result"];
+    assert_eq!(result["isError"], true, "{response}");
+    let details = &result["structuredContent"];
+    assert!(details["message"].is_string(), "{response}");
+    assert_eq!(result["content"][0]["text"], details.to_string());
+    details
+}
+
+async fn assert_empty_scope(client: &mut Client) {
+    for args in [
+        json!({}),
+        json!({"view":"saved"}),
+        json!({"view":"connected"}),
+    ] {
+        let list = data(&client.call("list_connections", args).await);
+        assert_eq!(list["connections"], json!([]));
+        assert_eq!(list["complete"], true);
+    }
+}
+
+async fn assert_revoked(client: &mut Client, connection: &str) {
+    let list = data(&client.call("list_connections", json!({})).await);
+    assert_eq!(list["complete"], true);
+    assert!(
+        !list["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == connection)
+    );
+    for name in ["list_namespaces", "list_objects"] {
+        let denied = client.call(name, json!({"connection":connection})).await;
+        let missing = client
+            .call(name, json!({"connection":uuid::Uuid::new_v4().to_string()}))
+            .await;
+        assert_eq!(business_error(&denied), business_error(&missing));
+    }
 }
 
 #[test]
@@ -331,7 +395,7 @@ async fn client_policy() {
             &a.id,
             a.revision().unwrap(),
             &dbspoke_core::agent::policy::ConnectionRule {
-                revision: store.agent_policy().unwrap().revision,
+                revision: store.agent_policy().unwrap().state_revision,
                 access: Some(Access::Query),
             },
             true,
@@ -422,6 +486,51 @@ async fn client_policy() {
             .len(),
         1
     );
+    #[cfg(windows)]
+    {
+        use dbspoke_core::agent::desktop;
+        key_visibility(&store, &id, Some(Mode::Connected));
+        assert_empty_scope(&mut first).await;
+        let mut session = Box::pin(desktop::Session::open(&store, &a.id, a.revision().unwrap()))
+            .await
+            .unwrap()
+            .unwrap();
+        let lease = session.activate(&store, "stdio-window").unwrap();
+        let connected = data(
+            &first
+                .call("list_connections", json!({"view":"connected"}))
+                .await,
+        );
+        assert_eq!(connected["complete"], cfg!(windows));
+        assert_eq!(connected["connections"].as_array().unwrap().len(), 1);
+        assert_eq!(connected["connections"][0]["id"], a.id);
+        let mut next = request(&a.id);
+        next["cursor"] =
+            data(&first.call("read_records", next.clone()).await)["nextCursor"].clone();
+        assert!(next["cursor"].is_string());
+        lease.failed(&store).unwrap();
+        let unknown = data(
+            &first
+                .call("list_connections", json!({"view":"connected"}))
+                .await,
+        );
+        assert_eq!(unknown["complete"], false);
+        assert_eq!(unknown["connections"], json!([]));
+        desktop::disconnect(&store, "stdio-window", None).unwrap();
+        let mut replacement =
+            Box::pin(desktop::Session::open(&store, &a.id, a.revision().unwrap()))
+                .await
+                .unwrap()
+                .unwrap();
+        let _lease = replacement.activate(&store, "stdio-window").unwrap();
+        business_error(&first.call("read_records", next).await);
+        assert_eq!(
+            data(&first.call("read_records", request(&a.id)).await)["rows"][0][0]["value"],
+            "1"
+        );
+        desktop::disconnect(&store, "stdio-window", None).unwrap();
+        key_visibility(&store, &id, None);
+    }
     let first_scope = store.agent_scope_policy(&id, "connection", &a.id).unwrap();
     let mut first_settings = first_scope.settings.clone();
     first_settings.default_access = Access::Query;
@@ -494,6 +603,18 @@ async fn client_policy() {
     next["cursor"] = data(&second.call("read_records", request(&a.id)).await)["nextCursor"].clone();
     assert!(next["cursor"].is_string());
     let original_generation = generation();
+    key_visibility(&store, &id, Some(Mode::None));
+    assert_empty_scope(&mut first).await;
+    business_error(&second.call("read_records", next.clone()).await);
+    key_visibility(&store, &id, None);
+    assert_eq!(generation(), original_generation);
+    business_error(&second.call("read_records", next.clone()).await);
+    next["cursor"] = data(&second.call("read_records", request(&a.id)).await)["nextCursor"].clone();
+    assert!(next["cursor"].is_string());
+    assert_eq!(
+        data(&second.call("read_records", next.clone()).await)["rows"][0][0]["value"],
+        "2"
+    );
     let update = |expected| {
         store.create_pairing(
             "test".into(),
@@ -596,7 +717,6 @@ async fn endpoint_and_key_over_stdio() {
     };
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path().join("workspace.sqlite3")).unwrap();
-    let [a, b] = client_databases(&store, directory.path(), false);
     let intent = uuid::Uuid::new_v4().to_string();
     let key = store.issue_agent_key("分析", None, &intent).unwrap();
     assert!(store.issue_agent_key("分析", None, &intent).is_err());
@@ -609,7 +729,23 @@ async fn endpoint_and_key_over_stdio() {
     );
     command.env("DBSPOKE_TEST_WORKSPACE_DIR", directory.path());
     let (_child, mut client) = connect_client(command, &key.token).await;
-    rejected(&client.call("list_connections", json!({})).await);
+    assert_empty_scope(&mut client).await;
+    let mut explicit = Command::new(
+        std::env::var_os("DBSPOKE_TEST_PACKAGED_MCP")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_dbspoke-mcp").into()),
+    );
+    explicit
+        .arg(directory.path().join("workspace.sqlite3"))
+        .arg(&key.id);
+    let (_explicit_child, mut by_id) = connect_client(explicit, &key.token).await;
+    assert_empty_scope(&mut by_id).await;
+    let [a, b] = client_databases(&store, directory.path(), false);
+    let missing = uuid::Uuid::new_v4().to_string();
+    for name in ["list_namespaces", "list_objects"] {
+        let hidden = client.call(name, json!({"connection": b.id})).await;
+        let absent = client.call(name, json!({"connection": missing})).await;
+        assert_eq!(business_error(&hidden), business_error(&absent));
+    }
     let generation = || store.agent_clients().unwrap()[0].generation;
     let grant = |level: Option<Access>,
                  revision: i64,
@@ -1246,7 +1382,7 @@ async fn native_network_scope_over_stdio(
         );
     }
     store.revoke_agent(&pairing.grant.id).unwrap();
-    rejected(&client.call("list_connections", json!({})).await);
+    assert_revoked(&mut client, &profile.id).await;
     rejected(&client.call("read_records", request).await);
     drop(client);
     assert!(
@@ -1693,7 +1829,7 @@ async fn reads_zookeeper_with_stalled_seeds_over_stdio() {
     hidden["fields"] = json!(["path"]);
     let denied = client.call("read_records", hidden).await;
     assert_eq!(
-        denied["error"]["message"],
+        business_error(&denied)["message"],
         "此请求超出 Agent 授权范围或授权已撤销"
     );
     writer
@@ -1705,7 +1841,10 @@ async fn reads_zookeeper_with_stalled_seeds_over_stdio() {
         .await
         .unwrap();
     let replaced = client.call("read_records", request).await;
-    assert_eq!(replaced["error"]["message"], denied["error"]["message"]);
+    assert_eq!(
+        business_error(&replaced)["message"],
+        business_error(&denied)["message"]
+    );
     let objects = data(
         &client
             .call("list_objects", json!({"connection":profile.id}))
@@ -2181,7 +2320,7 @@ async fn restricts_nacos_structure_over_stdio() {
     read["fields"] = json!(["dataId"]);
     rejected(&client.call("read_records", read).await);
     store.revoke_agent(&pairing.grant.id).unwrap();
-    rejected(&client.call("list_connections", json!({})).await);
+    assert_revoked(&mut client, &profile.id).await;
     store.delete(&profile.id).unwrap();
 }
 
@@ -2266,7 +2405,7 @@ async fn restricts_dameng_structure_over_stdio() {
     read["fields"] = json!(["ID"]);
     rejected(&client.call("read_records", read.clone()).await);
     store.revoke_agent(&pairing.grant.id).unwrap();
-    rejected(&client.call("list_connections", json!({})).await);
+    assert_revoked(&mut client, &profile.id).await;
     for id in [2, 1] {
         let insert = format!("INSERT INTO {table} VALUES ({id}, 'fixture')");
         assert!(execute(&insert).await.unwrap().error.is_none());
@@ -2360,7 +2499,7 @@ async fn reads_oracle_records_over_stdio() {
     assert_eq!(second["rows"][0][0]["value"], "2");
     assert!(second["nextCursor"].is_null());
     store.revoke_agent(&pairing.grant.id).unwrap();
-    rejected(&client.call("list_connections", json!({})).await);
+    assert_revoked(&mut client, &profile.id).await;
     let cleanup = format!("DROP TABLE {table} PURGE");
     assert!(execute(&cleanup).await.unwrap().error.is_none());
     store.delete(&profile.id).unwrap();
@@ -2428,6 +2567,12 @@ async fn restricts_duckdb_structure_over_stdio() {
     let (_child, mut client) = start_client(&workspace, &pairing).await;
     let connections = data(&client.call("list_connections", json!({})).await);
     assert_eq!(connections["connections"][0]["driver"], "duckdb");
+    let namespaces = data(
+        &client
+            .call("list_namespaces", json!({"connection":profile.id}))
+            .await,
+    );
+    assert_eq!(namespaces["namespaces"], json!(["allowed"]));
     assert_eq!(connections["connections"][0]["query"], false);
     let objects = data(
         &client
@@ -2538,8 +2683,19 @@ async fn restricts_duckdb_structure_over_stdio() {
     let before_swap = profile.pairing_revision().unwrap();
     std::fs::rename(&path, directory.path().join("original.duckdb")).unwrap();
     std::fs::rename(&alternate, &path).unwrap();
+    // 发现连接不打开已替换的文件；访问其目录和数据仍须拒绝。
+    let saved = data(&client.call("list_connections", json!({})).await);
+    assert_eq!(saved["connections"][0]["id"], profile.id);
+    assert_eq!(
+        data(
+            &client
+                .call("list_connections", json!({"view":"connected"}))
+                .await
+        )["connections"],
+        json!([])
+    );
     for (tool, arguments) in [
-        ("list_connections", json!({})),
+        ("list_namespaces", json!({"connection":profile.id})),
         ("list_objects", json!({"connection":profile.id})),
         (
             "describe_object",
@@ -2689,7 +2845,7 @@ async fn restricts_network_structure_over_stdio() {
             )
             .await
             .unwrap();
-        rejected(&client.call("list_connections", json!({})).await);
+        assert_revoked(&mut client, &profile.id).await;
         let latest = store.get(&profile.id).unwrap();
         let cleanup = if driver == Driver::Postgres {
             "DROP TABLE dbspoke_agent_shape; DROP SCHEMA dbspoke_agent_hidden CASCADE"
@@ -2825,9 +2981,60 @@ fn quote_mysql(name: &str) -> String {
     )
 }
 
+// MCP-10：配对和驱动握手都不能代替窗口激活，断开后同一 stdio 会话必须立即失去读取资格。
+#[cfg(windows)]
+async fn check_network_presence(
+    store: &Store,
+    profile: &dbspoke_core::Profile,
+    key: &str,
+    client: &mut Client,
+    query: &Value,
+) {
+    use dbspoke_core::agent::desktop;
+    key_visibility(store, key, Some(Mode::Connected));
+    let mut session = Box::pin(desktop::Session::open(
+        store,
+        &profile.id,
+        profile.revision().unwrap(),
+    ))
+    .await
+    .unwrap()
+    .unwrap();
+    assert_empty_scope(client).await;
+    business_error(&client.call("read_records", query.clone()).await);
+
+    let _lease = session.activate(store, "network-window").unwrap();
+    session.renew(store).await.unwrap();
+    let online = data(
+        &client
+            .call("list_connections", json!({"view":"connected"}))
+            .await,
+    );
+    assert_eq!(online["complete"], true);
+    assert_eq!(online["connections"].as_array().unwrap().len(), 1);
+    assert_eq!(online["connections"][0]["id"], profile.id);
+    let page = data(&client.call("read_records", query.clone()).await);
+    assert!(!page["rows"].as_array().unwrap().is_empty());
+
+    desktop::disconnect(store, "network-window", Some(&profile.id)).unwrap();
+    assert_empty_scope(client).await;
+    business_error(&client.call("read_records", query.clone()).await);
+    key_visibility(store, key, None);
+}
+
 #[tokio::test]
-#[ignore = "requires MySQL and MariaDB fixtures with account management access"]
-async fn reads_mysql_family_records_over_stdio() {
+#[ignore = "requires a MySQL fixture with account management access"]
+async fn reads_mysql_records_over_stdio() {
+    mysql_family_records_over_stdio("mysql", 33306, "MyISAM").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a MariaDB fixture with account management access"]
+async fn reads_mariadb_records_over_stdio() {
+    mysql_family_records_over_stdio("mariadb", 33307, "Aria").await;
+}
+
+async fn mysql_family_records_over_stdio(scheme: &str, port: u16, other_engine: &str) {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace.sqlite3");
     let store = Store::open(workspace.clone()).unwrap();
@@ -2840,204 +3047,211 @@ async fn reads_mysql_family_records_over_stdio() {
     let partition_table = "dbspoke-查询分区";
     let partition_relation = format!("{0}{partition_table}{0}", char::from(96));
     let public_note = format!("{0}public note{0}", char::from(96));
-    for (scheme, port, other_engine) in [("mysql", 33306, "MyISAM"), ("mariadb", 33307, "Aria")] {
-        let fixture = scheme.to_ascii_uppercase();
-        let admin_password = std::env::var(format!("DBSPOKE_TEST_{fixture}_ADMIN_PASSWORD"))
-            .or_else(|_| std::env::var("DBSPOKE_TEST_MYSQL_ADMIN_PASSWORD"))
-            .unwrap_or_default();
-        let reader_host = std::env::var(format!("DBSPOKE_TEST_{fixture}_READER_HOST"))
-            .unwrap_or_else(|_| host.into())
-            .parse::<std::net::IpAddr>()
-            .expect("夹具账号的客户端地址必须是 IP 地址");
-        let grantee = format!("'{reader}'@'{reader_host}'");
-        let mut target = parse_network_uri(&format!("{scheme}://root@{host}:{port}/dbspoke"))
-            .unwrap()
-            .target;
-        target.tls = dbspoke_core::TlsMode::Disabled;
-        let admin = store
-            .save_network(
-                None,
-                NetworkInput {
-                    name: format!("{scheme} fixture admin"),
-                    target: target.clone(),
-                    password: Some(admin_password),
-                    ssh_secret: None,
-                    read_only: false,
-                },
+    let fixture = scheme.to_ascii_uppercase();
+    let port = std::env::var(format!("DBSPOKE_TEST_{fixture}_STDIO_PORT"))
+        .map(|value| value.parse::<u16>().unwrap())
+        .unwrap_or(port);
+    let admin_password = std::env::var(format!("DBSPOKE_TEST_{fixture}_ADMIN_PASSWORD"))
+        .or_else(|_| std::env::var("DBSPOKE_TEST_MYSQL_ADMIN_PASSWORD"))
+        .unwrap_or_default();
+    let reader_host = std::env::var(format!("DBSPOKE_TEST_{fixture}_READER_HOST"))
+        .unwrap_or_else(|_| host.into())
+        .parse::<std::net::IpAddr>()
+        .expect("夹具账号的客户端地址必须是 IP 地址");
+    let grantee = format!("'{reader}'@'{reader_host}'");
+    let mut target = parse_network_uri(&format!("{scheme}://root@{host}:{port}/dbspoke"))
+        .unwrap()
+        .target;
+    target.tls = dbspoke_core::TlsMode::Disabled;
+    let admin = store
+        .save_network(
+            None,
+            NetworkInput {
+                name: format!("{scheme} fixture admin"),
+                target: target.clone(),
+                password: Some(admin_password),
+                ssh_secret: None,
+                read_only: false,
+            },
+        )
+        .await
+        .unwrap();
+    let sql = async |statement: String| {
+        target
+            .execute(
+                admin.network_credentials().unwrap(),
+                &statement,
+                false,
+                Default::default(),
             )
             .await
-            .unwrap();
-        let sql = async |statement: String| {
-            target
-                .execute(
-                    admin.network_credentials().unwrap(),
-                    &statement,
-                    false,
-                    Default::default(),
-                )
-                .await
-        };
-        let cleanup = format!(
-            "DROP TABLE IF EXISTS {relation}, {partition_relation}, dbspoke_agent_other_engine; DROP USER IF EXISTS {grantee}"
-        );
-        let ddl = format!(
-            "CREATE TABLE {relation} (shard INT NOT NULL, id BIGINT UNSIGNED NOT NULL, {public_note} LONGTEXT, amount DECIMAL(32, 8), ratio DOUBLE, payload VARBINARY(32), private_note TEXT, PRIMARY KEY(shard, id)) ENGINE=InnoDB"
-        );
-        let report = sql(format!("{cleanup}; {ddl};
+    };
+    let cleanup = format!(
+        "DROP TABLE IF EXISTS {relation}, {partition_relation}, dbspoke_agent_other_engine; DROP USER IF EXISTS {grantee}"
+    );
+    let ddl = format!(
+        "CREATE TABLE {relation} (shard INT NOT NULL, id BIGINT UNSIGNED NOT NULL, {public_note} LONGTEXT, amount DECIMAL(32, 8), ratio DOUBLE, payload VARBINARY(32), private_note TEXT, internal_rank INT DEFAULT 1, PRIMARY KEY(shard, id)) ENGINE=InnoDB"
+    );
+    let report = sql(format!("{cleanup}; {ddl};
             CREATE TABLE dbspoke_agent_other_engine (id INT PRIMARY KEY) ENGINE={other_engine};
             CREATE TABLE {partition_relation} (id INT PRIMARY KEY) ENGINE=InnoDB PARTITION BY HASH(id) PARTITIONS 2;
             INSERT INTO {partition_relation} VALUES (2), (1);
             CREATE USER {grantee} IDENTIFIED BY '{reader_password}';
-            GRANT SELECT (shard, id, {public_note}, amount, ratio, payload) ON dbspoke.{relation} TO {grantee};
+            GRANT SELECT (shard, id, {public_note}, amount, ratio, payload, internal_rank) ON dbspoke.{relation} TO {grantee};
             GRANT SELECT ON dbspoke.dbspoke_agent_other_engine TO {grantee};
             GRANT SELECT (id) ON dbspoke.{partition_relation} TO {grantee};
-            INSERT INTO {relation} VALUES
+            INSERT INTO {relation} (shard, id, {public_note}, amount, ratio, payload, private_note) VALUES
                 (1,18446744073709551614,'same',NULL,1.25,NULL,'private'),
                 (2,18446744073709551615,'same',9007199254740993.001,1.25,UNHEX('00ff'),'private'),
                 (3,1,REPEAT('x',150000),NULL,NULL,NULL,'private'),
                 (3,2,REPEAT('y',150000),NULL,NULL,NULL,'private'),
                 (3,3,REPEAT('z',300000),NULL,NULL,NULL,'private')")).await.unwrap();
-        assert!(report.error.is_none(), "{scheme}: {:?}", report.error);
-        let mut reader_target = target.clone();
-        reader_target.user = reader.into();
-        let profile = store
-            .save_network(
-                None,
-                NetworkInput {
-                    name: format!("{scheme} fixture reader"),
-                    target: reader_target,
-                    password: Some(reader_password.into()),
-                    ssh_secret: None,
-                    read_only: false,
-                },
-            )
+    assert!(report.error.is_none(), "{scheme}: {:?}", report.error);
+    let mut reader_target = target.clone();
+    reader_target.user = reader.into();
+    let profile = store
+        .save_network(
+            None,
+            NetworkInput {
+                name: format!("{scheme} fixture reader"),
+                target: reader_target,
+                password: Some(reader_password.into()),
+                ssh_secret: None,
+                read_only: false,
+            },
+        )
+        .await
+        .unwrap();
+    let scope = |name: &str, fields: &[&str]| ObjectGrant {
+        name: name.into(),
+        schema: Some("dbspoke".into()),
+        fields: fields.iter().map(|field| (*field).into()).collect(),
+        query: true,
+    };
+    let pair = |object| store.pair_agent("Network reader".into(), profile.id.clone(), vec![object]);
+    let columns = ["shard", "id", "public note", "amount", "ratio", "payload"];
+    let denied = pair(scope(table, &columns)).await.err().unwrap();
+    assert!(denied.to_string().contains("PROCESS"), "{scheme}: {denied}");
+    let report = sql(format!("GRANT PROCESS ON *.* TO {grantee}"))
+        .await
+        .unwrap();
+    assert!(report.error.is_none(), "{scheme}: {:?}", report.error);
+    assert!(
+        pair(scope(table, &["shard", "id", "private_note"]))
             .await
-            .unwrap();
-        let scope = |name: &str, fields: &[&str]| ObjectGrant {
-            name: name.into(),
-            schema: Some("dbspoke".into()),
-            fields: fields.iter().map(|field| (*field).into()).collect(),
-            query: true,
-        };
-        let pair =
-            |object| store.pair_agent("Network reader".into(), profile.id.clone(), vec![object]);
-        let columns = ["id", "public note", "amount", "ratio", "payload"];
-        let denied = pair(scope(table, &columns)).await.err().unwrap();
-        assert!(denied.to_string().contains("PROCESS"), "{scheme}: {denied}");
-        let report = sql(format!("GRANT PROCESS ON *.* TO {grantee}"))
+            .is_err()
+    );
+    assert!(pair(scope(table, &columns[1..])).await.is_err());
+    assert!(
+        pair(scope("dbspoke_agent_other_engine", &["id"]))
             .await
-            .unwrap();
-        assert!(report.error.is_none(), "{scheme}: {:?}", report.error);
-        assert!(pair(scope(table, &["private_note"])).await.is_err());
-        assert!(
-            pair(scope("dbspoke_agent_other_engine", &["id"]))
+            .is_err()
+    );
+    let mut structure_only = scope("dbspoke_agent_other_engine", &["id"]);
+    structure_only.query = false;
+    let structure_pairing = pair(structure_only).await.unwrap();
+    assert!(!structure_pairing.grant.objects[0].query);
+    store.revoke_agent(&structure_pairing.grant.id).unwrap();
+    let partition_pairing = pair(scope(partition_table, &["id"])).await.unwrap();
+    let (_partition_child, mut partition_client) =
+        start_client(&workspace, &partition_pairing).await;
+    let partition_read = json!({"connection":profile.id, "schema":"dbspoke", "object":partition_table, "fields":["id"]});
+    assert_eq!(
+        data(
+            &partition_client
+                .call("read_records", partition_read.clone())
                 .await
-                .is_err()
-        );
-        let mut structure_only = scope("dbspoke_agent_other_engine", &["id"]);
-        structure_only.query = false;
-        let structure_pairing = pair(structure_only).await.unwrap();
-        assert!(!structure_pairing.grant.objects[0].query);
-        store.revoke_agent(&structure_pairing.grant.id).unwrap();
-        let partition_pairing = pair(scope(partition_table, &["id"])).await.unwrap();
-        let (_partition_child, mut partition_client) =
-            start_client(&workspace, &partition_pairing).await;
-        let partition_read = json!({"connection":profile.id, "schema":"dbspoke", "object":partition_table, "fields":["id"]});
-        assert_eq!(
-            data(
-                &partition_client
-                    .call("read_records", partition_read.clone())
-                    .await
-            )["rows"],
-            json!([[{"type":"integer","value":"1"}],[{"type":"integer","value":"2"}]])
-        );
-        let report = sql(format!(
-            "ALTER TABLE {partition_relation} TRUNCATE PARTITION p0"
-        ))
-        .await
-        .unwrap();
-        assert!(report.error.is_none(), "{scheme}: {:?}", report.error);
-        rejected(&partition_client.call("read_records", partition_read).await);
-        let pairing = pair(scope(table, &columns)).await.unwrap();
-        let (_child, mut client) = start_client(&workspace, &pairing).await;
-        assert_eq!(
-            data(&client.call("list_connections", json!({})).await)["connections"][0]["query"],
-            true
-        );
-        let query = json!({"connection":profile.id, "schema":"dbspoke", "object":table,
-            "fields":["id", "amount", "payload"], "limit":1,
-            "equals":[{"field":"ratio","value":{"type":"real","value":1.25}}],
-            "sort":[{"field":"public note"}]
-        });
-        let first = data(&client.call("read_records", query.clone()).await);
-        assert_eq!(
-            first["rows"],
-            json!([[{"type":"integer","value":"18446744073709551614"},{"type":"null"},{"type":"null"}]])
-        );
-        let mut next = query.clone();
-        next["cursor"] = first["nextCursor"].clone();
-        let second = data(&client.call("read_records", next.clone()).await);
-        assert_eq!(
-            second["rows"],
-            json!([[{"type":"integer","value":"18446744073709551615"},{"type":"decimal","value":"9007199254740993.00100000"},{"type":"blob","value":"0x00ff"}]])
-        );
-        assert!(second["nextCursor"].is_null());
-        let mut integer = query.clone();
-        integer["equals"] =
-            json!([{"field":"id","value":{"type":"integer","value":"18446744073709551615"}}]);
-        assert_eq!(
-            data(&client.call("read_records", integer).await)["rows"],
-            second["rows"]
-        );
-        let mut missing_schema = query.clone();
-        missing_schema.as_object_mut().unwrap().remove("schema");
-        rejected(&client.call("read_records", missing_schema).await);
-        for (key, value) in [
-            ("fields", json!(["private_note"])),
-            ("sort", json!([{"field":"shard"}])),
-            (
-                "equals",
-                json!([{"field":"shard","value":{"type":"integer","value":"1"}}]),
-            ),
-        ] {
-            let mut disallowed = query.clone();
-            disallowed[key] = value;
-            rejected(&client.call("read_records", disallowed).await);
-        }
-        let mut large = json!({"connection":profile.id, "schema":"dbspoke", "object":table, "fields":["public note"],
-            "equals":[{"field":"ratio","value":{"type":"null"}}]});
-        let page = data(&client.call("read_records", large.clone()).await);
-        assert_eq!(page["rows"].as_array().unwrap().len(), 1);
-        assert!(page["nextCursor"].is_string());
-        large["sort"] = json!([{"field":"public note", "descending":true}]);
-        rejected(&client.call("read_records", large).await);
-        let report = sql(format!(
-            "DROP TABLE {relation}; {ddl}; INSERT INTO {relation} (shard, id) VALUES (1, 42)"
-        ))
-        .await
-        .unwrap();
-        assert!(report.error.is_none(), "{scheme}: {:?}", report.error);
-        let obsolete = client.call("read_records", next).await;
-        rejected(&obsolete);
-        assert!(
-            obsolete.to_string().contains("请重新配对"),
-            "{scheme}: {obsolete}"
-        );
-        let new_pairing = pair(scope(table, &columns)).await.unwrap();
-        let (_new_child, mut new_client) = start_client(&workspace, &new_pairing).await;
-        let fresh =
-            json!({"connection":profile.id, "schema":"dbspoke", "object":table, "fields":["id"]});
-        assert_eq!(
-            data(&new_client.call("read_records", fresh).await)["rows"],
-            json!([[{"type":"integer","value":"42"}]])
-        );
-        store.revoke_agent(&pairing.grant.id).unwrap();
-        rejected(&client.call("list_connections", json!({})).await);
-        let report = sql(cleanup).await.unwrap();
-        assert!(report.error.is_none(), "{scheme}: {:?}", report.error);
-        store.delete(&profile.id).unwrap();
-        store.delete(&admin.id).unwrap();
+        )["rows"],
+        json!([[{"type":"integer","value":"1"}],[{"type":"integer","value":"2"}]])
+    );
+    let report = sql(format!(
+        "ALTER TABLE {partition_relation} TRUNCATE PARTITION p0"
+    ))
+    .await
+    .unwrap();
+    assert!(report.error.is_none(), "{scheme}: {:?}", report.error);
+    rejected(&partition_client.call("read_records", partition_read).await);
+    let pairing = pair(scope(table, &columns)).await.unwrap();
+    let (_child, mut client) = start_client(&workspace, &pairing).await;
+    assert_eq!(
+        data(&client.call("list_connections", json!({})).await)["connections"][0]["query"],
+        true
+    );
+    let query = json!({"connection":profile.id, "schema":"dbspoke", "object":table,
+        "fields":["id", "amount", "payload"], "limit":1,
+        "equals":[{"field":"ratio","value":{"type":"real","value":1.25}}],
+        "sort":[{"field":"public note"}]
+    });
+    #[cfg(windows)]
+    check_network_presence(&store, &profile, &pairing.grant.client, &mut client, &query).await;
+    let first = data(&client.call("read_records", query.clone()).await);
+    assert_eq!(
+        first["rows"],
+        json!([[{"type":"integer","value":"18446744073709551614"},{"type":"null"},{"type":"null"}]])
+    );
+    let mut next = query.clone();
+    next["cursor"] = first["nextCursor"].clone();
+    let second = data(&client.call("read_records", next.clone()).await);
+    assert_eq!(
+        second["rows"],
+        json!([[{"type":"integer","value":"18446744073709551615"},{"type":"decimal","value":"9007199254740993.00100000"},{"type":"blob","value":"0x00ff"}]])
+    );
+    assert!(second["nextCursor"].is_null());
+    let mut integer = query.clone();
+    integer["equals"] =
+        json!([{"field":"id","value":{"type":"integer","value":"18446744073709551615"}}]);
+    assert_eq!(
+        data(&client.call("read_records", integer).await)["rows"],
+        second["rows"]
+    );
+    let mut missing_schema = query.clone();
+    missing_schema.as_object_mut().unwrap().remove("schema");
+    rejected(&client.call("read_records", missing_schema).await);
+    for (key, value) in [
+        ("fields", json!(["private_note"])),
+        ("sort", json!([{"field":"internal_rank"}])),
+        (
+            "equals",
+            json!([{"field":"internal_rank","value":{"type":"integer","value":"1"}}]),
+        ),
+    ] {
+        let mut disallowed = query.clone();
+        disallowed[key] = value;
+        rejected(&client.call("read_records", disallowed).await);
     }
+    let mut large = json!({"connection":profile.id, "schema":"dbspoke", "object":table, "fields":["public note"],
+            "equals":[{"field":"ratio","value":{"type":"null"}}]});
+    let page = data(&client.call("read_records", large.clone()).await);
+    assert_eq!(page["rows"].as_array().unwrap().len(), 1);
+    assert!(page["nextCursor"].is_string());
+    large["sort"] = json!([{"field":"public note", "descending":true}]);
+    rejected(&client.call("read_records", large).await);
+    let report = sql(format!(
+        "DROP TABLE {relation}; {ddl}; INSERT INTO {relation} (shard, id) VALUES (1, 42)"
+    ))
+    .await
+    .unwrap();
+    assert!(report.error.is_none(), "{scheme}: {:?}", report.error);
+    let obsolete = client.call("read_records", next).await;
+    rejected(&obsolete);
+    assert!(
+        obsolete.to_string().contains("请重新配对"),
+        "{scheme}: {obsolete}"
+    );
+    let new_pairing = pair(scope(table, &columns)).await.unwrap();
+    let (_new_child, mut new_client) = start_client(&workspace, &new_pairing).await;
+    let fresh =
+        json!({"connection":profile.id, "schema":"dbspoke", "object":table, "fields":["id"]});
+    assert_eq!(
+        data(&new_client.call("read_records", fresh).await)["rows"],
+        json!([[{"type":"integer","value":"42"}]])
+    );
+    store.revoke_agent(&pairing.grant.id).unwrap();
+    assert_revoked(&mut client, &profile.id).await;
+    let report = sql(cleanup).await.unwrap();
+    assert!(report.error.is_none(), "{scheme}: {:?}", report.error);
+    store.delete(&profile.id).unwrap();
+    store.delete(&admin.id).unwrap();
 }
 
 #[tokio::test]
@@ -3399,7 +3613,7 @@ async fn scoped_postgres_reads_over_stdio(mut admin: dbspoke_core::ImportedConne
     let select_columns = if cockroach {
         ""
     } else {
-        r#" (shard, id, "public note", amount, payload)"#
+        r#" (shard, id, "public note", amount, payload, internal_rank)"#
     };
     admin.target.tls = dbspoke_core::TlsMode::Disabled;
     let admin_profile = store
@@ -3444,10 +3658,10 @@ async fn scoped_postgres_reads_over_stdio(mut admin: dbspoke_core::ImportedConne
         CREATE SCHEMA dbspoke_agent_read;
         CREATE TABLE dbspoke_agent_read."Rows" (
             shard int, id int, "public note" text, amount numeric, payload bytea, private_note text,
-            PRIMARY KEY (shard, id) {include}
+            internal_rank int DEFAULT 1, PRIMARY KEY (shard, id) {include}
         );
         {create_hypertable}
-        INSERT INTO dbspoke_agent_read."Rows" VALUES
+        INSERT INTO dbspoke_agent_read."Rows" (shard, id, "public note", amount, payload, private_note) VALUES
             (2, 1, 'same', 9007199254740993.001, decode('00ff', 'hex'), 'restricted'),
             (1, 2, 'same', 0.00000001, NULL, 'restricted'),
             (1, 1, 'same', NULL, NULL, 'restricted'),
@@ -3491,17 +3705,29 @@ async fn scoped_postgres_reads_over_stdio(mut admin: dbspoke_core::ImportedConne
                 .pair_agent(
                     "Disallowed field".into(),
                     profile.id.clone(),
-                    vec![scope(&["private_note"])]
+                    vec![scope(&["shard", "id", "private_note"])]
                 )
                 .await
                 .is_err()
         );
     }
+    // 分页会按完整主键补序。即使数据库账号可读，少授权一列也不能配对查询。
+    let columns = ["shard", "id", "public note", "amount", "payload"];
+    assert!(
+        store
+            .pair_agent(
+                "Incomplete key".into(),
+                profile.id.clone(),
+                vec![scope(&columns[1..])]
+            )
+            .await
+            .is_err()
+    );
     let pairing = store
         .pair_agent(
             "Read rows".into(),
             profile.id.clone(),
-            vec![scope(&["id", "public note", "amount", "payload"])],
+            vec![scope(&columns)],
         )
         .await
         .unwrap();
@@ -3514,6 +3740,17 @@ async fn scoped_postgres_reads_over_stdio(mut admin: dbspoke_core::ImportedConne
         "equals":[{"field":"public note", "value":{"type":"text", "value":"same"}}],
         "sort":[{"field":"public note"}]
     });
+    #[cfg(windows)]
+    if admin.target.driver == Driver::Postgres {
+        check_network_presence(
+            &store,
+            &profile,
+            &pairing.grant.client,
+            &mut client,
+            &request,
+        )
+        .await;
+    }
     let first = data(&client.call("read_records", request.clone()).await);
     let small_decimal = if cockroach { "1E-8" } else { "0.00000001" };
     assert_eq!(
@@ -3542,10 +3779,10 @@ async fn scoped_postgres_reads_over_stdio(mut admin: dbspoke_core::ImportedConne
     rejected(&client.call("read_records", missing_schema).await);
     for (key, values) in [
         ("fields", json!(["private_note"])),
-        ("sort", json!([{"field":"shard"}])),
+        ("sort", json!([{"field":"internal_rank"}])),
         (
             "equals",
-            json!([{"field":"shard", "value":{"type":"integer","value":"1"}}]),
+            json!([{"field":"internal_rank", "value":{"type":"integer","value":"1"}}]),
         ),
     ] {
         let mut disallowed = fresh.clone();
@@ -3569,13 +3806,13 @@ async fn scoped_postgres_reads_over_stdio(mut admin: dbspoke_core::ImportedConne
 
     let replacement = sql(r#"
         DROP TABLE dbspoke_agent_read."Rows";
-        CREATE TABLE dbspoke_agent_read."Rows" (shard int, id int, "public note" text, amount numeric, payload bytea, PRIMARY KEY(shard,id));
+        CREATE TABLE dbspoke_agent_read."Rows" (shard int, id int, "public note" text, amount numeric, payload bytea, internal_rank int DEFAULT 1, PRIMARY KEY(shard,id));
         GRANT SELECT ON dbspoke_agent_read."Rows" TO dbspoke_agent_reader;
     "#).await.unwrap();
     assert!(replacement.error.is_none(), "{:?}", replacement.error);
     rejected(&client.call("read_records", request.clone()).await);
     store.revoke_agent(&pairing.grant.id).unwrap();
-    rejected(&client.call("list_connections", json!({})).await);
+    assert_revoked(&mut client, &profile.id).await;
     let cleanup = sql("DROP SCHEMA dbspoke_agent_read CASCADE; DROP ROLE dbspoke_agent_reader")
         .await
         .unwrap();
@@ -3698,32 +3935,56 @@ async fn enforces_scope_and_revocation_over_stdio() {
             "cancel_write_request",
             "describe_object",
             "list_connections",
+            "list_namespaces",
             "list_objects",
             "read_records",
             "write_records",
             "write_request_status",
         ]
     );
-    for (name, id_field, other) in [
-        ("write_records", "requestId", "request_id"),
-        ("write_request_status", "request_id", "requestId"),
-        ("cancel_write_request", "request_id", "requestId"),
+    for name in [
+        "write_records",
+        "write_request_status",
+        "cancel_write_request",
     ] {
         let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
         let schema = &tool["inputSchema"];
-        assert_eq!(schema["properties"][id_field]["type"], "string", "{name}");
-        assert!(schema["properties"].get(other).is_none(), "{name}");
+        assert_eq!(
+            schema["properties"]["requestId"]["type"], "string",
+            "{name}"
+        );
+        assert!(schema["properties"].get("request_id").is_none(), "{name}");
         assert!(
             schema["required"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|field| field == id_field),
+                .any(|field| field == "requestId"),
             "{name}"
         );
     }
     let connections = data(&client.call("list_connections", json!({})).await);
     assert_eq!(connections["connections"][0]["id"], profile.id);
+    assert_eq!(connections["complete"], cfg!(windows));
+    assert_eq!(
+        data(
+            &client
+                .call("list_connections", json!({"view":"saved"}))
+                .await
+        ),
+        connections
+    );
+    rejected(
+        &client
+            .call("list_connections", json!({"view":"invalid"}))
+            .await,
+    );
+    let namespaces = data(
+        &client
+            .call("list_namespaces", json!({"connection":profile.id}))
+            .await,
+    );
+    assert_eq!(namespaces["namespaces"], json!([]));
     let objects = data(
         &client
             .call("list_objects", json!({"connection": profile.id}))
@@ -3815,16 +4076,32 @@ async fn enforces_scope_and_revocation_over_stdio() {
     );
     replacement["fields"] = json!(["replacement_secret"]);
     rejected(&client.call("read_records", replacement).await);
-    rejected(
+    let hidden = client
+        .call(
+            "describe_object",
+            json!({"connection":profile.id,"object":"private_records"}),
+        )
+        .await;
+    let absent = client
+        .call(
+            "describe_object",
+            json!({"connection":profile.id,"object":"missing"}),
+        )
+        .await;
+    assert_eq!(business_error(&hidden), business_error(&absent));
+    let connected = data(
         &client
-            .call(
-                "describe_object",
-                json!({"connection":profile.id,"object":"private_records"}),
-            )
+            .call("list_connections", json!({"view":"connected"}))
             .await,
     );
+    assert_eq!(
+        connected["connections"],
+        json!([]),
+        "MCP 读取不产生桌面连接"
+    );
+    assert_eq!(connected["complete"], cfg!(windows));
     store.revoke_agent(&pairing.grant.id).unwrap();
-    rejected(&client.call("list_connections", json!({})).await);
+    assert_revoked(&mut client, &profile.id).await;
     let audit = serde_json::to_value(store.agent_audit().unwrap()).unwrap();
     let audit = audit.as_array().unwrap();
     assert!(
@@ -4101,7 +4378,7 @@ async fn reads_influxdb_v3_records_over_stdio() {
     rejected(&client.call("read_records", ungranted).await);
     rejected(&structure_client.call("read_records", read.clone()).await);
     store.revoke_agent(&pairing.grant.id).unwrap();
-    rejected(&client.call("list_connections", json!({})).await);
+    assert_revoked(&mut client, &profile.id).await;
     rejected(&client.call("read_records", read).await);
     let cleanup = target
         .execute(

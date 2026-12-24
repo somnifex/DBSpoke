@@ -17,9 +17,8 @@ export const expiryText = (item: ClientInfo) => item.expiresAt ? new Date(item.e
 export const keyState = (item: ClientInfo) => item.expiresAt != null && item.expiresAt <= Date.now() / 1000 ? '已过期' : item.paused ? '已暂停' : '有效';
 export function keyGrants(data: AgentData, item: ClientInfo) {
   const saved = data.grants.filter(g => g.client === item.id);
-  const active = keyState(item) === '有效' && !data.policy.settings.paused
-    ? saved.filter(g => g.effective !== 'deny' && (g.expiresAt == null || g.expiresAt * 1000 > Date.now())).length : 0;
-  return { saved, active, label: !saved.length ? '未授权' : active === saved.length ? String(active) : `${active} / ${saved.length}` };
+  const visible = data.dynamic?.decisions.filter(d => d.client===item.id && d.visible);
+  return {saved, visible, label:visible ? `${visible.length} 个可见` : '待核实'};
 }
 
 export function Modal({title, close, children, panel = false}: {title: string; close: () => void; children: ReactNode; panel?: boolean}) {
@@ -67,6 +66,7 @@ export function KeyForm({item, names, close, saved}: {item?: ClientInfo; names: 
   return <Modal title={item ? '编辑密钥' : '创建密钥'} close={() => void dismiss()}>
     <form onSubmit={e => { e.preventDefault(); void submit(); }} onKeyDown={e => {if (e.key === 'Enter' && isImeKey(e.nativeEvent)) e.stopPropagation();}}>
       <fieldset disabled={busy} className="dialog-fields">
+        {!item && <p>新密钥跟随全局动态规则，创建后即生效。可先在「设置」核对范围和读取预设。</p>}
         <label>名称<input autoFocus required aria-label="密钥名称" maxLength={100} value={name} onChange={e => setName(e.target.value)}/></label>
         {names.some(c => c.id !== item?.id && c.name === name.trim()) && <span role="status">已有同名密钥</span>}
         <div className="mc-row">有效期{[1,7,30,0].map(n => <button key={n} type="button" aria-pressed={days===n} onClick={() => {
@@ -176,7 +176,7 @@ export function KeyList({data,create,open,manage,failure}:{data:AgentData;create
   const [filter,setFilter]=useState('');
   const [sort,setSort]=useState('name');
   const [reverse,setReverse]=useState(false);
-  const rows=data.clients.filter(c => (!filter || (filter==='未授权' ? !data.grants.some(g => g.client===c.id) : keyState(c)===filter)) &&
+  const rows=data.clients.filter(c => (!filter || (filter==='无可见连接' ? keyGrants(data,c).visible?.length===0 : keyState(c)===filter)) &&
     query.trim().toLowerCase().split(/\s+/).every(t => `${c.name} ${c.id} ${c.note ?? ''}`.toLowerCase().includes(t)))
     .sort((a,b) => (reverse?-1:1)*(sort==='name'?a.name.localeCompare(b.name):sort==='last'?(b.lastUsed??0)-(a.lastUsed??0):(a.expiresAt??Infinity)-(b.expiresAt??Infinity)));
   const heading=(id:string,text:string) => <button onClick={() => {setSort(id);setReverse(sort===id && !reverse);}}>{text}{sort===id && ((id==='last')!==reverse?' ↓':' ↑')}</button>;
@@ -184,8 +184,8 @@ export function KeyList({data,create,open,manage,failure}:{data:AgentData;create
   return <><div className="mc-row mc-heading"><h2>密钥</h2><span className="spacer"/>{!!data.clients.length && add}</div>
     {!data.clients.length ? <div className="mc-empty">暂无密钥{add}</div> : <>
       <div className="mc-row mc-filters"><SearchInput aria-label="搜索密钥" placeholder="搜索密钥" value={query} onValueChange={setQuery}/>
-        <select aria-label="密钥状态" value={filter} onChange={e=>setFilter(e.target.value)}><option value="">全部状态</option>{['有效','已暂停','已过期','未授权'].map(s=><option key={s}>{s}</option>)}</select></div>
-      <table className="mc-table mc-keys"><thead><tr><th>{heading('name','名称')}</th><th>状态</th><th>授权连接</th><th>{heading('expiry','有效期')}</th><th className="mc-wide">{heading('last','最近调用')}</th><th>操作</th></tr></thead>
+        <select aria-label="密钥状态" value={filter} onChange={e=>setFilter(e.target.value)}><option value="">全部状态</option>{['有效','已暂停','已过期','无可见连接'].map(s=><option key={s}>{s}</option>)}</select></div>
+      <table className="mc-table mc-keys"><thead><tr><th>{heading('name','名称')}</th><th>状态</th><th>可见连接</th><th>{heading('expiry','有效期')}</th><th className="mc-wide">{heading('last','最近调用')}</th><th>操作</th></tr></thead>
         <tbody>{rows.map(item=><tr key={item.id}>
           <td><button className="mc-name" title={keyTitle(item)} onClick={()=>open(item,'permissions')}><bdi>{item.name}</bdi><code>{item.id.slice(0,8)}</code></button></td>
           <td>{keyState(item)}</td><td><button onClick={()=>open(item,'permissions')}>{keyGrants(data,item).label}</button></td>
@@ -204,7 +204,7 @@ export function Configuration({item,data,http,update,settings,reload,authorize}:
   const [pathError,setPathError]=useState('');
   const [checked,setChecked]=useState('未检测');
   const [busy,setBusy]=useState(false);
-  const {active,saved}=keyGrants(data,item);
+  const {visible,saved}=keyGrants(data,item);
   const path=()=>api.agentEndpoint().then(v=>{setCommand(v);setPathError('');},e=>setPathError(String(e)));
   useEffect(()=>{void path();},[]);
   async function diagnose() {
@@ -225,7 +225,7 @@ export function Configuration({item,data,http,update,settings,reload,authorize}:
     <div className="mc-row mc-heading"><h3>接入诊断</h3><button className="bordered" disabled={busy} onClick={()=>void diagnose()}><RefreshCw size={14}/>重新检测</button></div>
     <div className="mc-row"><span>{stdio?'stdio 命令':'本机 HTTP'}</span>{stdio ? command?'已就绪':pathError || '读取中…' : http?.error || (!http?'状态未知':http.checked?'接口检测通过':http.running?'运行中':'已关闭')}</div>
     <div className="mc-row" role="status"><span>本机密钥认证</span>{keyState(item)!=='有效'?keyState(item):data.policy.settings.paused?'全局已暂停':checked}</div>
-    <div className="mc-row"><span>数据库授权</span>{active} 个可用 / {saved.length} 个已保存{!saved.length && <button className="bordered" onClick={authorize}>添加授权</button>}</div>
+    <div className="mc-row"><span>数据库授权</span>{visible?.length ?? '未知'} 个可见 / {saved.length} 份精确清单{!saved.length && <button className="bordered" onClick={authorize}>添加精确授权</button>}</div>
     <div className="mc-row"><span>最近成功调用</span>{item.lastSuccess ? new Date(item.lastSuccess*1000).toLocaleString():'暂无成功记录'}</div>
   </div>;
 }

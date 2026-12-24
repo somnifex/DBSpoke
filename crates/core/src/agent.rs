@@ -9,6 +9,9 @@ use futures_util::{Stream, TryStreamExt};
 use rusqlite::{params, params_from_iter, types::Value};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+mod binding;
+pub mod decision;
+pub mod desktop;
 pub mod policy;
 pub mod write;
 use policy::PairOptions;
@@ -34,6 +37,12 @@ pub struct ObjectGrant {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Grant {
+    #[serde(skip)]
+    permit: String,
+    #[serde(skip)]
+    desktop_session: String,
+    #[serde(skip)]
+    dynamic: Option<binding::Dynamic>,
     pub id: String,
     pub client: String,
     pub name: String,
@@ -146,6 +155,9 @@ impl Grant {
             client,
             name,
             connection,
+            permit: String::new(),
+            desktop_session: String::new(),
+            dynamic: None,
             objects: fields.objects,
             by_name: fields.by_name,
             duck_file_bound: fields.duck_file.is_some(),
@@ -178,10 +190,14 @@ pub struct GrantStatus {
     pub revision: i64,
 }
 
-fn load_grants(db: &rusqlite::Connection, client: Option<&str>) -> Result<Vec<Grant>> {
+fn load_grants(
+    db: &rusqlite::Connection,
+    client: Option<&str>,
+    target: Option<&str>,
+) -> Result<Vec<Grant>> {
     let mut query = db.prepare("SELECT g.id, g.client, c.name, g.connection, g.scope FROM agent_grants g
-        JOIN agent_clients c ON g.client = c.id WHERE ?1 IS NULL OR g.client = ?1 ORDER BY c.name,g.rowid")?;
-    let mut rows = query.query([client])?;
+        JOIN agent_clients c ON g.client = c.id WHERE (?1 IS NULL OR g.client = ?1) AND (?2 IS NULL OR g.connection=?2) ORDER BY c.name,g.rowid")?;
+    let mut rows = query.query(params![client, target])?;
     let mut result = vec![];
     while let Some(row) = rows.next()? {
         result.push(Grant::from_storage(
@@ -400,39 +416,29 @@ impl Store {
         let mut db = self.db()?;
         let tx = db.transaction()?;
         let snapshot = policy::policy(&tx)?;
-        let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+        let decisions: std::collections::HashMap<_, _> = Self::decisions_in_db(&tx)?
+            .into_iter()
+            .map(|d| ((d.client, d.connection), (d.read, d.reason)))
+            .collect();
         let mut result = Vec::new();
-        for grant in load_grants(&tx, None)? {
-            let profile = crate::store::get_profile(&tx, &grant.connection)?;
-            let adapter = profile.adapter();
-            let (paused,expired):(bool,bool)=tx.query_row("SELECT c.paused,coalesce(k.expires_at<=unixepoch(),0) FROM agent_clients c JOIN agent_credentials k ON k.client=c.id WHERE c.id=?",[&grant.client],|row|Ok((row.get(0)?,row.get(1)?)))?;
+        for grant in load_grants(&tx, None, None)? {
             let (scope, source) =
                 Self::scope_with_source(&tx, &grant.client, &grant.connection, &snapshot.settings)?;
-            let level = scope.read_level();
-            let wants_query = grant.objects.iter().any(|o| o.query);
-            let (effective, restriction) = if snapshot.settings.paused {
-                (Access::Deny, Some("全局访问已暂停"))
-            } else if paused {
-                (Access::Deny, Some("密钥已暂停"))
-            } else if expired {
-                (Access::Deny, Some("密钥已到期"))
-            } else if grant.expires_at.is_some_and(|end| end <= now) {
-                (Access::Deny, Some("本连接授权已到期，续期需重新确认范围"))
-            } else if level == Access::Deny {
-                (Access::Deny, Some("连接规则或全局上限已收紧"))
-            } else if !grant.permits_structure(adapter)
-                || (profile.file_driver == FileDriver::Duckdb && grant.duck_file.is_none())
-            {
-                (Access::Deny, Some("当前范围不可用，请重新配对"))
-            } else if !wants_query {
-                (Access::Structure, None)
-            } else if level == Access::Structure
-                || !adapter.agent_query
-                || (adapter.agent_query_by_name && !grant.by_name)
-            {
-                (Access::Structure, Some("当前只允许查看结构"))
+            let (read, reason) = decisions
+                .get(&(grant.client.clone(), grant.connection.clone()))
+                .copied()
+                .ok_or_else(denied)?;
+            let effective = match read {
+                decision::Read::Off | decision::Read::List => Access::Deny,
+                decision::Read::Structure => Access::Structure,
+                decision::Read::Query => Access::Query,
+            };
+            let restriction = if !reason.is_empty() {
+                Some(reason)
+            } else if effective == Access::Structure && grant.objects.iter().any(|o| o.query) {
+                Some("当前只允许查看结构")
             } else {
-                (Access::Query, None)
+                None
             };
             result.push(GrantStatus {
                 source: source.into(),
@@ -461,7 +467,7 @@ impl Store {
     }
 
     pub fn agent_grants(&self) -> Result<Vec<Grant>> {
-        load_grants(&self.db()?, None)
+        load_grants(&self.db()?, None, None)
     }
 
     pub async fn pair_agent(
@@ -828,7 +834,7 @@ impl Store {
     }
 
     pub fn authenticate_agent(&self, id: &str, token: &str) -> Result<Grant> {
-        self.authorized(id, token)?
+        self.authorized(id, token, None)?
             .grants
             .into_iter()
             .next()
@@ -935,10 +941,6 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn access_generation(&self) -> Result<i64> {
-        Ok(self.store.authorized(&self.id, &self.token)?.generation)
-    }
-
     pub fn new(store: Store, id: String, token: Zeroizing<String>) -> Self {
         Self {
             store,
@@ -969,7 +971,7 @@ impl Session {
         F: Future<Output = Result<T>>,
     {
         let start = Instant::now();
-        let authorized = self.store.authorized(&self.id, &self.token)?;
+        let authorized = self.store.authorized(&self.id, &self.token, target)?;
         let generation = authorized.generation;
         let mut grants = authorized.grants;
         let connection = target
@@ -983,18 +985,31 @@ impl Session {
             grants.retain(|grant| grant.connection == target);
         }
         // 截止时间经过时没有数据库写入，代次不会改变。只复查本次实际使用的授权。
-        let used = grants.iter().map(|g| g.id.clone()).collect::<Vec<_>>();
+        let used = grants.iter().map(|g| g.permit.clone()).collect::<Vec<_>>();
         let result = if grants.is_empty() {
             Err(denied())
         } else {
-            action(grants).await
+            async {
+                let mut files = vec![];
+                for grant in &mut grants {
+                    if let Some(file) = self.expand(grant).await? {
+                        files.push((file, self.store.get(&grant.connection)?.path));
+                    }
+                }
+                let value = action(grants).await?;
+                for (file, path) in files {
+                    file.verify_identity(Path::new(&path))?;
+                }
+                Ok(value)
+            }
+            .await
         };
         let recheck = || {
-            let current = self.store.authorized(&self.id, &self.token)?;
+            let current = self.store.authorized(&self.id, &self.token, target)?;
             if current.generation != generation
                 || used
                     .iter()
-                    .any(|id| !current.grants.iter().any(|g| g.id == *id))
+                    .any(|id| !current.grants.iter().any(|g| g.permit == *id))
             {
                 return Err(denied());
             }
@@ -1020,32 +1035,26 @@ impl Session {
     }
 
     pub async fn connection(&self) -> Result<serde_json::Value> {
-        self.call("list_connections",None, |grants| async move {
-            let mut connections = Vec::with_capacity(grants.len());
-            for grant in grants {
-            let profile = self.profile(&grant, &grant.connection)?;
-            if profile.file_driver == FileDriver::Duckdb {
-                let identity = grant.duck_file.ok_or_else(duck_file::changed)?;
-                duck_catalog(&profile, move |profile| {
-                    if duck_file::CheckedFile::open(Path::new(&profile.path))?.identity != identity {
-                        return Err(duck_file::changed());
-                    }
-                    Ok(())
-                }).await?;
-            }
-            let adapter = profile.adapter();
-            let query = adapter.agent_query
-                && (!adapter.agent_query_by_name || grant.by_name)
-                && grant.objects.iter().any(|item| item.query);
-            connections.push(serde_json::json!({"id":profile.id,"name":profile.name,"driver":adapter.id,"query":query}));
-            }
-            Ok(serde_json::json!({"connections":connections}))
-        }, |_| None).await
+        self.connections(false).await
+    }
+
+    pub async fn namespaces(&self, connection: &str) -> Result<Vec<String>> {
+        let objects = self.catalog(connection, "list_namespaces").await?;
+        Ok(objects
+            .into_iter()
+            .filter_map(|o| o.schema)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect())
     }
 
     pub async fn objects(&self, connection: &str) -> Result<Vec<SchemaObject>> {
+        self.catalog(connection, "list_objects").await
+    }
+
+    async fn catalog(&self, connection: &str, operation: &str) -> Result<Vec<SchemaObject>> {
         self.call(
-            "list_objects",
+            operation,
             Some(connection),
             |mut grants| async move {
                 let grant = grants.pop().ok_or_else(denied)?;
@@ -1371,12 +1380,7 @@ impl Session {
         }
         let profile = self.store.get(connection).map_err(|_| denied())?;
         // 读取目标与授权快照相邻的两次变更不能把旧授权带到新连接。
-        let matches = self.store.db()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent_grants WHERE id=? AND client=? AND connection=?)",
-            params![grant.id, self.id, connection],
-            |r| r.get::<_, bool>(0),
-        )?;
-        if !matches {
+        if self.read_permit(connection)? != grant.permit {
             return Err(denied());
         }
         let adapter = profile.adapter();
@@ -1400,8 +1404,14 @@ fn validate_sqlite_scope(profile: &Profile, objects: &[ObjectGrant]) -> Result<(
         {
             return Err(denied());
         }
-        if object.query && (kind != "table" || !columns.iter().any(|column| column.primary_key)) {
-            return Err(invalid("当前查询权限要求 SQLite 普通表具有主键"));
+        if object.query
+            && (kind != "table"
+                || !columns.iter().any(|column| column.primary_key)
+                || columns
+                    .iter()
+                    .any(|c| c.primary_key && !object.fields.contains(&c.name)))
+        {
+            return Err(invalid("SQLite 查询须选择普通表的全部主键字段"));
         }
     }
     Ok(())
@@ -1708,7 +1718,10 @@ fn read_records(
         .iter()
         .filter(|column| column.primary_key)
         .collect::<Vec<_>>();
-    if kind != "table" || keys.is_empty() {
+    if kind != "table"
+        || keys.is_empty()
+        || keys.iter().any(|key| !scope.fields.contains(&key.name))
+    {
         return Err(denied());
     }
     let column = |name: &str| -> Result<String> {

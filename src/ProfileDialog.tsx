@@ -536,7 +536,8 @@ export function ProfileDialog({ profile, adapters, close, saved, removed, reload
         </div>
         </>}
         {driver === 'tidb' && input.readOnly && <p>只读快照时间约为会话开始前 1 秒</p>}
-        <label>MCP 分组<select disabled={groupsFailed} value={agentGroup} onChange={(event) => setAgentGroup(event.target.value)}>
+        <p id="mcp-group-hint">MCP 分组影响密钥权限，保存后按新分组规则生效。侧栏分组仅用于整理连接。</p>
+        <label>MCP 分组<select aria-describedby="mcp-group-hint" disabled={groupsFailed} value={agentGroup} onChange={(event) => setAgentGroup(event.target.value)}>
           <option value="">不加入分组</option>
           {agentGroup && !agentGroups.some(group => group.id === agentGroup) && <option value={agentGroup}>原分组（未加载）</option>}
           {agentGroups.map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}

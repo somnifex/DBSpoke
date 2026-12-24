@@ -3,6 +3,7 @@ use dbspoke_core::{
     FileDriver, ProfileInput, Store,
     agent::{
         ObjectGrant,
+        decision::{Mode, Rule, Selection},
         policy::{Access, ClientAction, ConnectionRule, PairOptions, ScopePolicyUpdate},
     },
 };
@@ -39,6 +40,38 @@ fn tool(name: &str, args: Value) -> Value {
 }
 fn rejected(value: &Value) -> bool {
     value.get("error").is_some() || value["result"]["isError"] == true
+}
+
+fn key_visibility(store: &Store, client: &str, mode: Option<Mode>) {
+    let rule = Rule {
+        client: Some(client.into()),
+        kind: "key".into(),
+        id: String::new(),
+        visible: mode.map(|mode| Selection {
+            mode,
+            groups: vec![],
+            connections: vec![],
+        }),
+        operate: None,
+        read: None,
+        deny: false,
+        by_name: false,
+        future_fields: false,
+        confirm_target: false,
+    };
+    store
+        .change_agent_rule(rule, store.agent_rules().unwrap().revision, true)
+        .unwrap();
+}
+
+fn business_error(response: &Value) -> &Value {
+    assert!(response.get("error").is_none(), "{response}");
+    let result = &response["result"];
+    assert_eq!(result["isError"], true, "{response}");
+    let details = &result["structuredContent"];
+    assert!(details["message"].is_string(), "{response}");
+    assert_eq!(result["content"][0]["text"], details.to_string());
+    details
 }
 
 #[test]
@@ -95,13 +128,51 @@ async fn workflow() {
     );
     let (code, list) = request(port, &key.token, "", message.clone()).await;
     assert_eq!(code, 200);
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 7);
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let mut names: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "cancel_write_request",
+            "describe_object",
+            "list_connections",
+            "list_namespaces",
+            "list_objects",
+            "read_records",
+            "write_records",
+            "write_request_status"
+        ]
+    );
     assert!(store.agent_audit().unwrap().is_empty());
-    assert!(rejected(
-        &request(port, &key.token, "", tool("list_connections", json!({})))
-            .await
-            .1
-    ));
+    for args in [
+        json!({}),
+        json!({"view":"saved"}),
+        json!({"view":"connected"}),
+    ] {
+        let (code, response) = request(port, &key.token, "", tool("list_connections", args)).await;
+        assert_eq!(code, 200);
+        assert!(!rejected(&response));
+        let list = &response["result"]["structuredContent"];
+        assert_eq!(list["connections"], json!([]));
+        assert_eq!(list["complete"], true);
+    }
+    for name in ["write_request_status", "cancel_write_request"] {
+        let id = uuid::Uuid::new_v4().to_string();
+        let (code, response) =
+            request(port, &key.token, "", tool(name, json!({"requestId":id}))).await;
+        assert_eq!(code, 200);
+        business_error(&response);
+        let (_, old) = request(port, &key.token, "", tool(name, json!({"request_id":id}))).await;
+        assert!(rejected(&old), "{old}");
+        assert_ne!(
+            old["result"]["structuredContent"],
+            response["result"]["structuredContent"]
+        );
+    }
     let mut policy = store.agent_policy().unwrap();
     policy.settings.default_access = Access::Query;
     policy.settings.sensitive_terms = vec!["内部标记".into()];
@@ -171,6 +242,48 @@ async fn workflow() {
         }
         ids.push(p.id);
     }
+    let (_, saved) = request(
+        port,
+        &key.token,
+        "",
+        tool("list_connections", json!({"view":"saved"})),
+    )
+    .await;
+    let visible = saved["result"]["structuredContent"]["connections"]
+        .as_array()
+        .unwrap();
+    assert_eq!(visible.len(), 2);
+    for id in &ids[..2] {
+        assert!(visible.iter().any(|entry| entry["id"] == *id));
+    }
+    let (_, namespaces) = request(
+        port,
+        &key.token,
+        "",
+        tool("list_namespaces", json!({"connection":ids[0]})),
+    )
+    .await;
+    assert_eq!(
+        namespaces["result"]["structuredContent"]["namespaces"],
+        json!([])
+    );
+    for name in ["list_namespaces", "list_objects"] {
+        let (_, hidden) = request(
+            port,
+            &key.token,
+            "",
+            tool(name, json!({"connection":ids[2]})),
+        )
+        .await;
+        let (_, missing) = request(
+            port,
+            &key.token,
+            "",
+            tool(name, json!({"connection":uuid::Uuid::new_v4().to_string()})),
+        )
+        .await;
+        assert_eq!(business_error(&hidden), business_error(&missing));
+    }
     let mut wide = json!({"connection":ids[1],"object":"items","fields":["id","note"]});
     for expected in ["1", "2"] {
         let response = request(port, &key.token, "", tool("read_records", wide.clone()))
@@ -192,6 +305,49 @@ async fn workflow() {
     assert_eq!(audit[0]["succeeded"], false);
     assert_eq!(audit[0]["returnedRows"], Value::Null);
     assert_eq!(audit[1]["returnedRows"], 1);
+    let (_, connected) = request(
+        port,
+        &key.token,
+        "",
+        tool("list_connections", json!({"view":"connected"})),
+    )
+    .await;
+    let state = &connected["result"]["structuredContent"];
+    assert_eq!(state["connections"], json!([]), "MCP 读取不产生桌面连接");
+    assert_eq!(state["complete"], cfg!(windows));
+    #[cfg(windows)]
+    {
+        use dbspoke_core::agent::desktop;
+        let profile = store.get(&ids[0]).unwrap();
+        let mut desktop = Box::pin(desktop::Session::open(
+            &store,
+            &profile.id,
+            profile.revision().unwrap(),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+        let lease = desktop.activate(&store, "http-window").unwrap();
+        let connected = || {
+            request(
+                port,
+                &key.token,
+                "",
+                tool("list_connections", json!({"view":"connected"})),
+            )
+        };
+        let (_, online) = connected().await;
+        let state = &online["result"]["structuredContent"];
+        assert_eq!(state["complete"], cfg!(windows));
+        assert_eq!(state["connections"].as_array().unwrap().len(), 1);
+        assert_eq!(state["connections"][0]["id"], profile.id);
+        lease.failed(&store).unwrap();
+        let (_, unknown) = connected().await;
+        let state = &unknown["result"]["structuredContent"];
+        assert_eq!(state["connections"], json!([]));
+        assert_eq!(state["complete"], false);
+        desktop::disconnect(&store, "http-window", None).unwrap();
+    }
     let grants = store.agent_grants().unwrap();
     let limited = grants.iter().find(|g| g.connection == ids[1]).unwrap();
     assert_eq!((limited.page_kib, limited.timeout_seconds), (1, 4));
@@ -313,6 +469,32 @@ async fn workflow() {
             .unwrap()
             .generation
     };
+    // 可见范围改变不重置凭据。恢复后只允许重新读取首页，不能复用旧许可。
+    let original_generation = generation();
+    key_visibility(&store, &key.id, Some(Mode::None));
+    let (code, empty) = request(port, &key.token, "", tool("list_connections", json!({}))).await;
+    assert_eq!(code, 200);
+    assert!(!rejected(&empty));
+    assert_eq!(
+        empty["result"]["structuredContent"]["connections"],
+        json!([])
+    );
+    assert_eq!(empty["result"]["structuredContent"]["complete"], true);
+    business_error(&request(port, &key.token, "", page.clone()).await.1);
+    key_visibility(&store, &key.id, None);
+    assert_eq!(generation(), original_generation);
+    business_error(&request(port, &key.token, "", page.clone()).await.1);
+    let mut page = page;
+    let args = &mut page["params"]["arguments"];
+    args.as_object_mut().unwrap().remove("cursor");
+    let (_, first) = request(port, &key.token, "", tool("read_records", args.clone())).await;
+    args["cursor"] = first["result"]["structuredContent"]["nextCursor"].clone();
+    assert!(args["cursor"].is_string());
+    assert_eq!(
+        request(port, &key.token, "", page.clone()).await.1["result"]["structuredContent"]["rows"]
+            [0][0]["value"],
+        "2"
+    );
     store
         .manage_agent_client(&key.id, generation(), ClientAction::Pause, None)
         .unwrap();
@@ -362,7 +544,7 @@ async fn workflow() {
     store
         .manage_agent_client(&key.id, generation(), ClientAction::Resume, None)
         .unwrap();
-    assert!(rejected(&request(port, &key.token, "", page).await.1));
+    business_error(&request(port, &key.token, "", page).await.1);
     let target = store.get(&ids[0]).unwrap();
     let original = store
         .agent_grants()
@@ -471,7 +653,30 @@ async fn workflow() {
             .count(),
         1
     );
-    // 连接策略属于 Key 作用域。恢复 A、B 跟随全局后，其他 Key 的 A 与 C 授权保持不变。
+    // 默认跟随。显式固定两把 Key 的查询策略，再只让第一把恢复跟随。
+    for (client, targets) in [(&key.id, [0, 1]), (&other.id, [0, 2])] {
+        for i in targets {
+            let id = &ids[i];
+            let snapshot = store.agent_scope_policy(client, "connection", id).unwrap();
+            assert!(snapshot.follows_parent);
+            assert_eq!(snapshot.settings.default_access, Access::Query);
+            store
+                .change_agent_scope_policy(
+                    client,
+                    "connection",
+                    id,
+                    &ScopePolicyUpdate {
+                        settings: snapshot.settings,
+                        revision: snapshot.revision,
+                        follows_parent: false,
+                        parent_revision: snapshot.parent_revision,
+                        parent_scope_id: snapshot.parent_scope_id,
+                        target_revision: store.get(id).unwrap().revision().map(str::to_owned),
+                    },
+                )
+                .unwrap();
+        }
+    }
     let mut base = store.agent_policy().unwrap();
     base.settings.default_access = Access::Structure;
     store
@@ -504,14 +709,46 @@ async fn workflow() {
     let untouched = store
         .agent_scope_policy(&key.id, "connection", &ids[2])
         .unwrap();
-    assert!(!untouched.follows_parent);
-    assert_eq!(untouched.settings.default_access, Access::Query);
+    assert!(untouched.follows_parent);
+    assert_eq!(untouched.settings.default_access, Access::Structure);
+    let independent = store
+        .agent_scope_policy(&other.id, "connection", &ids[2])
+        .unwrap();
+    assert!(!independent.follows_parent);
+    assert_eq!(independent.settings.default_access, Access::Query);
+    let (_, restricted) = request(
+        port,
+        &key.token,
+        "",
+        tool(
+            "read_records",
+            json!({"connection":ids[1],"object":"items","fields":["id"]}),
+        ),
+    )
+    .await;
+    business_error(&restricted);
+    let (_, allowed) = request(
+        port,
+        &other.token,
+        "",
+        tool(
+            "read_records",
+            json!({"connection":ids[2],"object":"items","fields":["id"]}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        allowed["result"]["structuredContent"]["rows"][0][0]["value"],
+        "1"
+    );
     let grants = store.agent_grants().unwrap();
+    assert_eq!(grants.iter().filter(|g| g.client == key.id).count(), 2);
+    assert_eq!(grants.iter().filter(|g| g.client == other.id).count(), 2);
     assert!(
         grants
             .iter()
             .filter(|g| g.client == key.id)
-            .all(|grant| !grant.objects[0].query)
+            .all(|grant| grant.objects[0].query)
     );
     assert!(
         grants

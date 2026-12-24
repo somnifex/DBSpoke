@@ -569,6 +569,28 @@ pub(crate) fn authorize_agent(profile: &Profile, scopes: &[ObjectGrant]) -> Resu
     .map(|(identity, ())| identity)
 }
 
+pub(crate) fn dynamic_tables(
+    profile: &Profile,
+    identity: Identity,
+) -> Result<Vec<(SchemaObject, Vec<crate::grid::TableColumn>)>> {
+    with_agent_file(profile, Some(identity), |db| {
+        let tx = db.transaction()?;
+        let mut tables = Vec::new();
+        for object in database_objects(&tx, None)? {
+            if object.kind != "table" {
+                continue;
+            }
+            let schema = object.schema.as_deref().ok_or_else(crate::agent::denied)?;
+            let (columns, ordinary) = table_columns(&tx, schema, &object.name)?;
+            if ordinary {
+                tables.push((object, columns));
+            }
+        }
+        Ok(tables)
+    })
+    .map(|(_, tables)| tables)
+}
+
 pub(crate) fn agent_objects(profile: &Profile, identity: Identity) -> Result<Vec<SchemaObject>> {
     with_agent_file(profile, Some(identity), |db| database_objects(db, None))
         .map(|(_, objects)| objects)
@@ -684,6 +706,12 @@ fn read_agent_page(
 
     let snapshot = db.transaction()?;
     let columns = agent_columns(&snapshot, scope)?;
+    if columns
+        .iter()
+        .any(|c| c.primary_key && !scope.fields.contains(&c.name))
+    {
+        return Err(denied());
+    }
     let column = |name: &str| {
         if !scope.fields.iter().any(|field| field == name) {
             return Err(denied());

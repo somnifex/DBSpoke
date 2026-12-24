@@ -379,7 +379,7 @@ async function checkAgentProfiles() {
   for (const target of profiles) {
     const {id}=target;
     root.render(<AgentDialog key={id} target={target} close={async()=>{closed=true;}}/>);
-    const dialog=await until(()=>[...document.querySelectorAll('.agent-dialog')].find(d=>d.querySelector('h2')?.textContent.endsWith(id)),'缺少连接权限页');
+    const dialog=await until(()=>[...document.querySelectorAll('.agent-dialog')].find(d=>d.querySelector('h2 bdi')?.textContent===id),'缺少连接权限页');
     form=await until(()=>dialog.querySelector('form'),'缺少授权表单');
     if (['redis','etcd','zookeeper'].includes(id)) {
       const name=form.querySelector('.exact-object input');

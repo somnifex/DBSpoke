@@ -91,6 +91,8 @@ mockIPC(async (cmd,args) => {
     case 'list_adapters':return [adapter,...['MySQL','PostgreSQL','Redis','MongoDB','SQLServer','RocketMQ','RabbitMQ','Kafka','Elasticsearch','DuckDB','Milvus','Nacos','ClickHouse'].map(label=>({id:label==='PostgreSQL'?'postgres':label.toLowerCase(),label}))];
     case 'load_preferences':return {revision:version,preferences:{...(await import('../src/preferences')).defaults,theme,
       labels:{'db-0':{group:'开发',environment:stage==='agent-write'?'PROD':'本地',favorite:true}}}};
+    case 'configure_tray':return;
+    case 'startup_status':return {registered:false,enabled:false,notice:null};
     case 'save_preferences':return ++version;
     case 'save_sql_file':return '查询-'+queries.length+'.sql';
     case 'plugin:app|version':return '0.1.17';
@@ -160,6 +162,10 @@ mockIPC(async (cmd,args) => {
     case 'check_agent_key':
       if(!clients.some(c=>c.id===args.id && c.generation===args.generation)) throw Error('密钥已变更');
       return cmd==='reveal_agent_key' ? mockSecret : undefined;
+    case 'desktop_status':return 'disconnected';
+    case 'agent_rules':return {revision:agentPolicyRevision,rules:[],decisions:clients.flatMap(c=>profiles.map(p=>({
+      client:c.id,connection:p.id,read:'off',visible:false,connected:false,unknown:false,source:'global',reason:'未开放读取',verified:false,
+    })))};
     case 'agent_policy':return {revision:agentPolicyRevision,stateRevision:agentPolicyRevision,settings:{ceiling:'query',defaultAccess:'structure',overrides:{},paused:groupPaused,write:globalWrite,sensitiveTerms:[]}};
     case 'list_agent_clients':return clients.map(c=>{
       if(stage!=='agent-groups' || c.id!=='fixture') return {...c};
@@ -812,7 +818,7 @@ async function createKey() {
   await set(find('[aria-label="密钥名称"]'),fixtureClient.name);
   await click('.mcp-modal .primary');
   await wait(()=>find('.mc-content:not([inert]) .mc-heading h2')?.textContent===fixtureClient.name,'签发后未进入新密钥');
-  assert(find('.mc-tabs [aria-pressed=true]')?.textContent==='数据库权限' && find('.mc-empty')?.textContent.includes('尚未授权数据库'),'新密钥未进入空授权页');
+  assert(find('.mc-tabs [aria-pressed=true]')?.textContent==='数据库权限' && find('.mc-empty')?.textContent.includes('暂无精确清单'),'新密钥未进入空授权页');
   assert(!ipcCalls.some(([cmd])=>cmd==='reveal_agent_key' || cmd==='pair_agent'),'创建密钥时自动读取了原文或授予了对象权限');
 }
 async function editKeyGrant() {
@@ -994,7 +1000,7 @@ async function test() {
         await wait(masked,'失焦未清除密钥原文');
         await click(buttonText('.mc-config','重新检测'));
         await wait(()=>find('.mc-config > [role=status]')?.textContent.includes('认证通过'),'本机密钥认证未通过');
-        assert(['接口检测通过','0 个可用','暂无成功记录'].every(s=>find('.mc-config').textContent.includes(s)),'服务状态、授权或调用记录混淆');
+        assert(['接口检测通过','0 个可见','暂无成功记录'].every(s=>find('.mc-config').textContent.includes(s)),'服务状态、授权或调用记录混淆');
         checkMcpLayout();
       } else if (stage==='agent-groups') {
         // 在关闭创建窗口的下一帧之前进入连接筛选，迟到的回焦不应抢占输入框。
@@ -1022,7 +1028,7 @@ async function test() {
         await set(search,'不存在的连接');
         assert(!matches().length && go.disabled && find('.mc-scroll [role=status]'),'空结果仍可前往授权或缺少提示');
         await set(search,'本地分析');
-        assert(matches().length===1 && find('.mc-section strong').textContent==='开发环境' && ['本地分析 · 订单','本地','SQLite','未授权'].every(s=>matches()[0].textContent.includes(s)),'缺少目标分组、环境、类型或授权状态');
+        assert(matches().length===1 && find('.mc-section strong').textContent==='开发环境' && ['本地分析 · 订单','本地','SQLite','无精确清单'].every(s=>matches()[0].textContent.includes(s)),'缺少目标分组、环境、类型或授权状态');
         await set(search,'SQLITE');
         assert(matches().length===memberCount+1 && go.disabled,'驱动匹配或选择状态错误');
         await set(search,'测试连接 002');
@@ -1044,6 +1050,8 @@ async function test() {
         assert(find('.mcp-group-row strong').textContent==='开发环境' && find('.mcp-group-row').textContent.includes(memberCount+' 个连接'),'分组内容未载入');
         await wait(()=>find('.mcp-group-policy button.bordered')?.textContent==='独立设置','未显示此密钥的分组策略：'+(find('.mcp-group-row')?.innerText ?? '分组行不存在'));
         const groupRow=find('.mcp-group-row');
+        assert(groupRow.querySelector('[data-rules=group]') && groupRow.querySelector('[data-rules=resource]'),'缺少密钥分组规则或资源控制');
+        await click('.mc-group-advanced > summary');
         const renameButton=groupRow.querySelector(':scope > button.bordered');
         const deleteButton=groupRow.querySelector(':scope > button:last-child');
         assert(renameButton.offsetWidth<groupRow.clientWidth/2 && deleteButton.offsetWidth<groupRow.clientWidth/2,'分组管理操作占满整行');
@@ -1397,7 +1405,7 @@ async function test() {
       await click(action('可写字段 customer'));
       assert(!find('.agent-dialog .confirm-name').checked,'写入范围变更未重置身份确认');
       await click('.agent-dialog .confirm-name');await click(submit);
-      const preview = () => all('.confirm-sections details').find(node=>node.querySelector('summary').textContent==='保存后的 Agent 写入权限')?.innerText;
+      const preview = () => all('.confirm-sections details').find(node=>node.querySelector('summary').textContent==='保存后的 Agent 写入配置')?.innerText;
       assert(preview()?.includes('"orders" · 更新 · "customer"'),'更新范围预览不完整');
       await click('.confirm-action button:first-child');
       assert(!saved().length,'取消预览后仍保存了授权');

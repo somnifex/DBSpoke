@@ -66,7 +66,7 @@ export function GroupMembers({ group, profiles, client, stateRevision, disabled,
         '密钥「' + client.name + '」 · 分组「' + group.name + '」',
         '已选 ' + selected.length + ' 个连接，将修改 ' + changed.length + ' 个。' + (hidden ? '包含筛选隐藏的 ' + hidden + ' 个。' : ''),
         action === 'follow' ? '跟随分组权限' : '保存为独立配置，受上级权限上限约束。',
-        '收紧权限可能撤销现有授权。放宽权限不会恢复已撤销的对象、字段或动作。',
+        action === 'deny' ? '禁止访问将撤销所选连接的精确授权。恢复跟随不会重新授权。' : '保留精确清单，放宽后原授权可能恢复。明确撤销的权限不会恢复。',
       ];
       const automatic = changed.filter(item => item.write === 'allow');
       if (automatic.length) summary.push('其中 ' + automatic.length + ' 个连接的已授权写入将跳过确认。');

@@ -1,8 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop;
 mod file_picker;
+use dbspoke_core::agent::decision::{Rule, Snapshot};
 mod local_files;
 mod sqlite_scan;
+#[cfg(windows)]
+mod startup;
+#[cfg(windows)]
+mod tray;
+#[cfg(windows)]
+mod wake;
 use dbspoke::agent_http::{LocalHttp, Status as HttpStatus};
 
 use std::{
@@ -181,6 +189,29 @@ fn delete_agent_group(state: State<AppState>, id: String, revision: i64) -> Resu
         .map_err(message)
 }
 
+#[tauri::command]
+async fn agent_rules(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || store.agent_rules().map_err(message))
+        .await
+        .map_err(|_| "无法读取动态授权".to_string())?
+}
+#[tauri::command]
+async fn change_agent_rule(
+    state: State<'_, AppState>,
+    rule: Rule,
+    revision: i64,
+    apply: bool,
+) -> Result<Snapshot, String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .change_agent_rule(rule, revision, apply)
+            .map_err(message)
+    })
+    .await
+    .map_err(|_| "无法更新动态授权".to_string())?
+}
 #[tauri::command]
 fn agent_policy(state: State<AppState>) -> Result<PolicySnapshot, String> {
     state.store.agent_policy().map_err(message)
@@ -2529,7 +2560,10 @@ async fn export_csv(
     .map_err(message)?
 }
 
-fn open_workspace(app: &tauri::App) -> Result<AppState, &'static str> {
+fn open_workspace(
+    app: &tauri::App,
+    #[cfg(windows)] automatic: bool,
+) -> Result<Option<AppState>, &'static str> {
     let directory = app
         .path()
         .app_local_data_dir()
@@ -2548,11 +2582,19 @@ fn open_workspace(app: &tauri::App) -> Result<AppState, &'static str> {
     };
     let store = Store::open(directory.join("workspace.sqlite3"))
         .map_err(|error| dbspoke_core::workspace_open_error(&error))?;
+    #[cfg(windows)]
+    match wake::join(&directory, automatic, app.handle()) {
+        Ok(Some(wake)) => {
+            app.manage(wake);
+        }
+        Ok(None) => return Ok(None),
+        Err(_) => return Err("无法检查已有窗口。请检查当前用户会话并重试。"),
+    }
     let cleanup = store.clone();
     tauri::async_runtime::spawn_blocking(move || cleanup.desktop_keys().clean_retired());
     let http = tauri::async_runtime::block_on(LocalHttp::restore(store.clone()))
         .map_err(|_| "无法读取本机 MCP 服务设置。请保留工作区，检查文件是否可读或被占用。")?;
-    Ok(AppState {
+    Ok(Some(AppState {
         store,
         http: tokio::sync::Mutex::new(http),
         running: Default::default(),
@@ -2561,7 +2603,7 @@ fn open_workspace(app: &tauri::App) -> Result<AppState, &'static str> {
         query_tabs: Default::default(),
         saving_profiles: Default::default(),
         redis_delete: Default::default(),
-    })
+    }))
 }
 
 fn main() {
@@ -2574,11 +2616,22 @@ fn main() {
     tauri::async_runtime::set(runtime.handle().clone());
 
     tauri::Builder::default()
+        .on_window_event(desktop::window_event)
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // Tauri 会将 setup 返回的错误转为 panic。工作区不可用时仅显示系统提示。
-            let state = match open_workspace(app) {
-                Ok(state) => state,
+            #[cfg(windows)]
+            let automatic = std::env::args_os().skip(1).eq(["--autostart"]);
+            let state = match open_workspace(
+                app,
+                #[cfg(windows)]
+                automatic,
+            ) {
+                Ok(Some(state)) => state,
+                Ok(None) => {
+                    app.handle().exit(0);
+                    return Ok(());
+                }
                 Err(reason) => {
                     let handle = app.handle().clone();
                     app.dialog()
@@ -2589,10 +2642,20 @@ fn main() {
                     return Ok(());
                 }
             };
+            app.manage(desktop::Sessions::new(state.store.clone()));
             app.manage(state);
             #[cfg(windows)]
             app.manage(file_picker::Picker::default());
-            tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
+            let builder =
+                tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
+            #[cfg(windows)]
+            {
+                let hidden = tray::initialize(app.handle(), automatic);
+                let window = builder.visible(!hidden).build()?;
+                tray::attach(&window, hidden);
+            }
+            #[cfg(not(windows))]
+            builder.build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2604,6 +2667,11 @@ fn main() {
             delete_agent_group,
             list_agent_clients,
             manage_agent_client,
+            agent_rules,
+            change_agent_rule,
+            desktop::desktop_connect,
+            desktop::desktop_disconnect,
+            desktop::desktop_status,
             agent_policy,
             change_agent_policy,
             change_connection_rule,
@@ -2677,13 +2745,28 @@ fn main() {
             list_query_history,
             load_preferences,
             save_preferences,
+            #[cfg(windows)]
+            startup::startup_status,
+            #[cfg(windows)]
+            startup::set_startup,
+            #[cfg(windows)]
+            tray::configure_tray,
+            #[cfg(windows)]
+            tray::background_window,
+            #[cfg(windows)]
+            tray::restore_window,
             clear_query_history,
             query_history_enabled,
             set_query_history_enabled,
             export_csv
         ])
-        .run(tauri::generate_context!())
-        .expect("DBSpoke could not start");
+        .build(tauri::generate_context!())
+        .expect("DBSpoke could not start")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                desktop::shutdown(app)
+            }
+        });
 }
 
 #[cfg(test)]

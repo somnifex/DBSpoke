@@ -1,10 +1,11 @@
-"""用独立工作区验证 Windows 调试版的启动失败提示，需要 pywin32 和 PowerShell 7。"""
+"""用独立工作区验证 Windows 调试版的启动失败提示，需要 pywin32 和 Windows PowerShell 或 PowerShell 7。"""
 
 import argparse
 import contextlib
 import mmap
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess as sp
 import sys
@@ -30,7 +31,7 @@ def dialog_text(handle, pid):
     foreach ($item in $children) { $item.Current.Name }
     """
     return sp.check_output(
-        ["pwsh.exe", "-NoProfile", "-Command", script],
+        [shutil.which("pwsh.exe") or "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
         env=dict(os.environ, DBSPOKE_DIALOG_HANDLE=str(handle), DBSPOKE_DIALOG_PID=str(pid)),
         creationflags=sp.CREATE_NO_WINDOW, encoding="utf-8", timeout=8,
     )
@@ -75,7 +76,7 @@ def check(exe, root, case, reason):
             db.execute("CREATE TABLE private_sample(id INTEGER PRIMARY KEY)")
             if case in ("marked", "future"):
                 db.execute("PRAGMA application_id=0x44425350")
-                db.execute("PRAGMA user_version=1" if case == "marked" else "PRAGMA user_version=999")
+                db.execute("PRAGMA user_version=2" if case == "marked" else "PRAGMA user_version=999")
             if case == "busy":
                 db.execute("BEGIN EXCLUSIVE")
             else:

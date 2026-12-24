@@ -10,6 +10,7 @@ import { SettingsFeedback } from './Settings';
 import { Configuration, KeyActions, KeyForm, KeyList, Secret, expiryText, keyGrants, keyState, keyTitle, type KeyTab, type ManageKey, type OpenKey } from './McpKeys';
 import { ConnectionList, ConnectionPicker, Grants, type StartEdit } from './McpPermissions';
 import { McpActivity, McpApprovals } from './McpActivity';
+import { Decisions, RuleEditor, RuleSummary, type RuleTarget } from './McpRules';
 import './mcp-workspace.css';
 
 const pages = {
@@ -20,12 +21,12 @@ export type McpLocation = {page:keyof typeof pages; client?:string; tab?:KeyTab;
 type Props = {
   location: RefObject<McpLocation>; prefs: ReturnType<typeof usePreferences>; pending:number; close:()=>void;
   newConnection:()=>void; creating:boolean;
-  exit:RefObject<{leave:()=>void; busy:boolean; reason:string}|null>;
+  exit:RefObject<{leave:()=>void; navigate:(next:McpLocation)=>void; busy:boolean; reason:string}|null>;
 };
 type Editor = {client:string; connections:AgentProfile[]; target:AgentProfile};
 
 export function McpWorkspace({location,prefs,pending,close,newConnection,creating,exit}:Props) {
-  const {data,loading,error,reload}=useAgentData();
+  const {data,loading,error,reload,readSnapshot}=useAgentData(true);
   useExpiry(data?.clients,data?.grants);
   const [view,setView]=useState(location.current);
   const [keyForm,setKeyForm]=useState<{item?:ClientInfo}>();
@@ -36,6 +37,7 @@ export function McpWorkspace({location,prefs,pending,close,newConnection,creatin
   const [http,setHttp]=useState<HttpStatus>();
   const [picking,setPicking]=useState(false);
   const [editor,setEditor]=useState<Editor>();
+  const [rule,setRule]=useState<RuleTarget>();
   const [connectionHistory,setConnectionHistory]=useState(false);
   const scroll=useRef<HTMLDivElement>(null);
   const wasCreating=useRef(creating);
@@ -69,12 +71,12 @@ export function McpWorkspace({location,prefs,pending,close,newConnection,creatin
     return ()=>{window.removeEventListener('focus',update);httpRead.current++;};
   },[]);
   async function leave(){
-    if (busy || editor || keyForm) return;
+    if (busy || editor || keyForm || rule) return;
     if (unsaved && !await confirmAction('放弃 MCP 草稿',unsaved,'放弃草稿')) return;
     close();
   }
   useLayoutEffect(()=>{
-    exit.current={leave:()=>void leave(), busy, reason:unsaved};
+    exit.current={leave:()=>void leave(), navigate:next=>{if (!busy && !editor && !keyForm && !rule) navigate(next);}, busy, reason:unsaved};
     return ()=>{exit.current=null;};
   });
   function navigate(next:McpLocation){
@@ -98,11 +100,11 @@ export function McpWorkspace({location,prefs,pending,close,newConnection,creatin
       rotate:['重置密钥',`旧密钥立即失效。保留原授权和有效期（${expiryText(item)}）。请更新客户端配置。`],
       revoke:['撤销密钥','永久移除此密钥及其全部授权。'],
     }[action];
-    const {saved}=keyGrants(data,item);
-    const prod=data.profiles.filter(p=>saved.some(g=>g.connection===p.id) && isProduction(prefs.value.labels[p.id]?.environment));
+    const {saved,visible}=keyGrants(data,item);
+    const prod=data.profiles.filter(p=>(saved.some(g=>g.connection===p.id) || visible?.some(d=>d.connection===p.id)) && isProduction(prefs.value.labels[p.id]?.environment));
     setBusy(true);setMessage('');setFailure('');
     try {
-      if (!await confirmAction(title,`${keyTitle(item)} · ${saved.length} 个连接\n${detail}`+(prod.length?'\n生产环境：'+prod.map(p=>p.name).join('、'):''),title)) return;
+      if (!await confirmAction(title,`${keyTitle(item)} · ${visible?.length ?? "未知"} 个可见连接 · ${saved.length} 份精确清单\n${detail}`+(prod.length?'\n生产环境：'+prod.map(p=>p.name).join('、'):''),title)) return;
       await api.manageClient(item,action,action==='rotate'?item.expiresAt ?? undefined:undefined);
       if (action==='revoke' && current?.id===item.id) navigate({page:'keys'});
       if (action==='rotate') open(item,'configuration');
@@ -119,7 +121,7 @@ export function McpWorkspace({location,prefs,pending,close,newConnection,creatin
     void reload();
   }
   const settingsProps={data:data!,reload,lock:setBusy,draft,edit:(value:Partial<AgentDraft>)=>setDraft(old=>({...old,...value})),
-    currentId:view.client,selectKey:(client:string)=>navigate({...view,client}),onHttp:updateHttp};
+    editRule:setRule,currentId:view.client,selectKey:(client:string)=>navigate({...view,client}),onHttp:updateHttp};
   const permissions={data:data!,pick,edit,create,groups};
   return <section className="mc-workspace" aria-label="MCP 管理">
     <nav className="mc-nav" aria-label="MCP 导航"><strong>MCP 管理</strong>
@@ -137,6 +139,7 @@ export function McpWorkspace({location,prefs,pending,close,newConnection,creatin
         {message && <span role="status">{message}</span>}
         {loading && <span role="status">读取中…</span>}
         {(error || failure) && <div className="mc-row error" role="alert">{error || failure}<button disabled={loading || busy} onClick={()=>{setFailure('');void reload();}}>重新读取</button></div>}
+        {data?.ruleError && <div role="alert" className="error">{data.ruleError}<button disabled={busy || loading} onClick={()=>void reload()}>重试核实</button></div>}
         <SettingsFeedback model={prefs}/>
       </div>
       <div className="mc-content" ref={scroll} inert={blocked}>
@@ -152,11 +155,15 @@ export function McpWorkspace({location,prefs,pending,close,newConnection,creatin
             </div>
             <div className="mc-tabs">{(Object.keys(tabs) as KeyTab[]).map(key=><button key={key} aria-pressed={key===tab} onClick={()=>open(current,key)}>{tabs[key]}</button>)}</div>
             {tab==='permissions' && <>
-              <div className="mc-row mc-meta">
-                <span role="status">本地授权有效 {summary?.active} / {summary?.saved.length} 个连接</span>
-                <span className="mcp-policy-sources">全局 {current.globalDefaults} · 分组 {current.groupDefaults} · 连接独立设置 {current.connectionDefaults}</span>
-              </div>
-              <Grants {...permissions} item={current}/>
+              <RuleSummary data={data} target={{kind:'key',client:current.id,id:''}} edit={setRule}/>
+              <Decisions data={data} client={current} edit={setRule}>
+                <h3>高级精确授权</h3>
+                <div className="mc-row mc-meta">
+                  <span role="status">已保存 {summary?.saved.length} 个连接的精确清单</span>
+                  <span className="mcp-policy-sources">全局 {current.globalDefaults} · 分组 {current.groupDefaults} · 连接独立设置 {current.connectionDefaults}</span>
+                </div>
+                <Grants {...permissions} item={current}/>
+              </Decisions>
             </>}
             {tab==='configuration' && <Configuration key={current.generation} item={current} data={data} http={http} update={updateHttp} reload={reload} settings={()=>navigate({page:'settings'})} authorize={()=>pick(current)}/>}
             {tab==='activity' && <McpActivity data={data} client={current.id} failures={view.failures}/>}
@@ -172,7 +179,10 @@ export function McpWorkspace({location,prefs,pending,close,newConnection,creatin
                 <div key={profile?.id} className="mc-connection">{profile ? <>
                   <div className="mc-row"><h3>{profile.name}</h3><span>{profile.adapter.label || profile.adapter.id} · {prefs.value.labels[profile.id]?.environment || '未设置环境'}</span></div>
                   <div className="mc-tabs"><button aria-pressed={!connectionHistory} onClick={()=>setConnectionHistory(false)}>密钥权限</button><button aria-pressed={connectionHistory} onClick={()=>setConnectionHistory(true)}>调用记录</button></div>
-                  {connectionHistory ? <McpActivity data={data} connection={profile.id}/> : <Grants {...permissions} profile={profile}/>}
+                  {connectionHistory ? <McpActivity data={data} connection={profile.id}/> : <>
+                    <RuleSummary data={data} target={{kind:'connection',client:null,id:profile.id}} edit={setRule}/>
+                    <Decisions data={data} profile={profile} edit={setRule}/>
+                    <h3>高级精确授权</h3><Grants {...permissions} profile={profile}/></>}
                 </> : <p role="alert">原连接已删除</p>}</div>
               </div>}
           </>}
@@ -189,6 +199,8 @@ export function McpWorkspace({location,prefs,pending,close,newConnection,creatin
     <footer className="mc-bar"><Plug size={14}/><button disabled={busy} onClick={()=>navigate({page:'settings'})}>{!http?'HTTP 状态未知':http.error?'HTTP 异常':http.running?'HTTP 运行中':'HTTP 已关闭'}</button>
       {http?.running && <code>{http.endpoint}</code>}<span className="spacer"/>{unsaved && <span>设置未保存</span>}{data && <span>{data.clients.length} 把密钥</span>}
       <button className="icon" aria-label="刷新 MCP" disabled={busy || loading} onClick={()=>{void refreshHttp();void reload();}}><RefreshCw size={13}/></button></footer>
+    {rule && data && <RuleEditor data={data} target={rule} close={()=>setRule(undefined)} reload={readSnapshot}
+      saved={()=>{setRule(undefined);setMessage('动态权限已保存');void reload();}}/>}
     {keyForm && data && <KeyForm item={keyForm.item} names={data.clients} saved={saved} close={()=>setKeyForm(undefined)}/>}
     {editor && <AgentDialog target={editor.target} connections={editor.connections} initialClient={editor.client} preferences={prefs}
       environment={prefs.value.labels[editor.target.id]?.environment} onConnection={id=>{

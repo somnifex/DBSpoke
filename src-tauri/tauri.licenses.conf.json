@@ -11,6 +11,7 @@
       "../dist/third-party-frontend.md": "licenses/third-party-frontend.md",
       "../dist/licenses/tauri-plugin-dialog-MIT.txt": "licenses/tauri-plugin-dialog-MIT.txt",
       "../target/third-party-rust.html": "licenses/third-party-rust.html",
+      "../scripts/nsis-3.13-NOTICES.txt": "licenses/nsis-3.13-NOTICES.txt",
       "../scripts/duckdb-2.0.1-NOTICES.txt": "licenses/duckdb-2.0.1-NOTICES.txt",
       "../vendor/tin-sqlx-dameng-0.1.1/THIRD_PARTY_NOTICES.md": "licenses/tin-sqlx-dameng-0.1.1-NOTICES.md"
     }

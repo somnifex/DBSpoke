@@ -1,4 +1,4 @@
-//! 仅桌面进程提供本机接口。传输无会话，分页按客户端代次复用。
+//! 仅桌面进程提供本机接口。传输无会话，分页按密钥代次与读取许可复用。
 use crate::ToolState;
 use dbspoke_core::{Store, agent::Session};
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
@@ -322,6 +322,7 @@ async fn respond(
         return Ok(reject(StatusCode::UNAUTHORIZED));
     };
     let Ok(Ok((id, session))) = tokio::task::spawn_blocking(move || {
+        // 只校验密钥，不要求已有对象授权；空范围也允许发现工具和列出连接。
         let id = store.agent_client_for_key(&token)?;
         Ok::<_, dbspoke_core::Error>((id.clone(), Arc::new(Session::new(store, id, token))))
     })

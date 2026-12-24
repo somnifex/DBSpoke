@@ -46,7 +46,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| dbspoke_core::workspace_open_error(&error))?;
     let id = match client {
         Some(id) => {
-            store.authenticate_agent(&id, &token)?;
+            store.authenticate_agent_key_only(&id, &token)?;
             id
         }
         None => store.agent_client_for_key(&token)?,

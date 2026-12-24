@@ -163,7 +163,8 @@ class WorkspaceCases(unittest.TestCase):
     def test_each_fixture_has_one_distinct_omission(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with closing(sqlite3.connect(':memory:')) as db:
-            db.executescript(SCHEMA.read_text(encoding='utf-8'))
+            for source in (SCHEMA, SCHEMA.with_name('agent.sql'), SCHEMA.with_name('desktop.sql')):
+                db.executescript(source.read_text(encoding='utf-8'))
             tables, triggers, columns = structure(db)
         omissions = set()
         for case in INCOMPLETE:
@@ -171,7 +172,7 @@ class WorkspaceCases(unittest.TestCase):
             create_fixture(path, case)
             with self.subTest(case=case), closing(sqlite3.connect(path)) as db:
                 self.assertEqual(db.execute('PRAGMA application_id').fetchone(), (0x44425350,))
-                self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (1,))
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (2,))
                 visible, attached, fields = structure(db)
                 # DROP TABLE 同时移除该表的列和触发器，只统计仍存在的表上的缺项。
                 missing = tables - visible
@@ -179,7 +180,7 @@ class WorkspaceCases(unittest.TestCase):
                 missing.update((t, c) for t, c in columns - fields if t in visible)
                 self.assertEqual(len(missing), 1)
                 omissions.update(missing)
-        self.assertEqual(len(omissions), 10)
+        self.assertEqual(len(omissions), len(INCOMPLETE))
 
     def test_preserves_existing_file(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'existing'
@@ -224,7 +225,8 @@ class WorkspaceCases(unittest.TestCase):
 
     def test_isolation(self):
         paths = self.run_probe()
-        self.assertEqual(len(paths), 13)
+        self.assertIn('previous_version', {path.parent.name for path in paths})
+        self.assertEqual(len(paths), len(INCOMPLETE) + 4)
         self.assertTrue(all(not p.parent.exists() for p in paths))
 
     def test_reject_false_positives(self):

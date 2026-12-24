@@ -346,7 +346,9 @@ async fn metadata(
             readable
                 .iter()
                 .find(|column| {
-                    full && Some(column.name.as_str()) == name.as_deref() && column.order().is_ok()
+                    full && scope.fields.contains(&column.name)
+                        && Some(column.name.as_str()) == name.as_deref()
+                        && column.order().is_ok()
                 })
                 .cloned()
                 .ok_or_else(key_error)
@@ -503,8 +505,7 @@ async fn table_ids(
         }
         Ok(result)
     };
-    let table_name = name;
-    let internal_name = format!("{}/{}", internal(schema)?, internal(table_name)?);
+    let internal_name = format!("{}/{}", internal(schema)?, internal(name)?);
     let (identity, catalog) = match driver {
         Driver::Mysql => ("@@server_uuid", "INNODB_TABLES"),
         Driver::Mariadb => ("@@server_uid", "INNODB_SYS_TABLES"),
