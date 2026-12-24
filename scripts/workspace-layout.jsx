@@ -42,7 +42,11 @@ let releaseCatalog;
 let version = 0;
 let agentPolicyRevision = 0;
 let globalWrite = stage==='agent' ? 'disabled' : 'confirm';
-let groupClientIssued = false;
+const fixtureClient = {id:'fixture',name:'本地分析助手',note:'',generation:0,paused:false,expiresAt:null,
+  lastUsed:null,lastSuccess:null,recentFailures:0,globalDefaults:profiles.length,groupDefaults:0,connectionDefaults:0};
+const clients = stage==='agent-groups' ? [{...fixtureClient,id:'second',name:'另一密钥',globalDefaults:memberCount-4,connectionDefaults:5}]
+  : retryDirectory || ['agent-access','agent-preview','agent-limits','agent-audit','agent-write-scope'].includes(stage) ? [fixtureClient] : [];
+const mockSecret = 'mock-value-for-layout-only';
 const writeFixture = n => ({request:{requestId:'write-'+n,connection:n===2?'db-1':'db-0',object:'orders',action:'update',
   key:[{field:'id',value:{type:'integer',value:'12'}}],expected:[{field:'status',value:{type:'null'}}],
   values:[{field:'status',value:{type:'text',value:'NULL'}},{field:'note',value:{type:'text',value:'第一行\n'+'x'.repeat(1300)}}]},
@@ -148,18 +152,20 @@ mockIPC(async (cmd,args) => {
       return [];
     case 'change_connection_rule':return [];
     case 'issue_agent_key':
-      if(stage==='agent-groups') { groupClientIssued=true; agentPolicyRevision++; }
-      return {id:'fixture',token:'mock-value-for-layout-only'};
+      if(!args.intent || clients.some(c=>c.id===fixtureClient.id)) throw Error('签发请求缺少标识或重复提交');
+      clients.push({...fixtureClient,name:args.name,note:args.note,expiresAt:args.expiresAt ?? null});
+      agentPolicyRevision++;
+      return {id:fixtureClient.id};
+    case 'reveal_agent_key':
+    case 'check_agent_key':
+      if(!clients.some(c=>c.id===args.id && c.generation===args.generation)) throw Error('密钥已变更');
+      return cmd==='reveal_agent_key' ? mockSecret : undefined;
     case 'agent_policy':return {revision:agentPolicyRevision,stateRevision:agentPolicyRevision,settings:{ceiling:'query',defaultAccess:'structure',overrides:{},paused:groupPaused,write:globalWrite,sensitiveTerms:[]}};
-    case 'list_agent_clients': {
-      const fixture={id:'fixture',name:'本地分析助手',generation:0,globalDefaults:1,groupDefaults:0,connectionDefaults:0};
-      if(stage==='agent-groups' && groupClientIssued) {
-        const groupDefaults=groupPolicyState.followsParent ? 0 : memberCount;
-        return [{...fixture,groupDefaults,globalDefaults:memberCount+1-groupDefaults},
-          {id:'second',name:'另一密钥',generation:0,globalDefaults:memberCount-4,groupDefaults:0,connectionDefaults:5}];
-      }
-      return retryDirectory || ['agent-access','agent-preview','agent-limits','agent-audit','agent-write-scope'].includes(stage) ? [fixture] : [];
-    }
+    case 'list_agent_clients':return clients.map(c=>{
+      if(stage!=='agent-groups' || c.id!=='fixture') return {...c};
+      const groupDefaults=groupPolicyState.followsParent ? 0 : memberCount;
+      return {...c,groupDefaults,globalDefaults:profiles.length-groupDefaults};
+    });
     case 'sqlite_agent_write_columns': {
       if(retryDirectory && directoryAttempts<2) throw Error('目录不可用');
       const table = stage==='agent-write-scope' ? args.table : '';
@@ -202,7 +208,7 @@ mockIPC(async (cmd,args) => {
       writeGrants:[{object:'orders',actions:['update'],fields:['customer']}],
       effective:'query',restriction:null,revision:1,expiresAt:null,pageLimit:100,pageKib:512,timeoutSeconds:30,
     }] : [];
-    case 'list_agent_profiles':return profiles.map(profile => ({...profile,adapter,revision:profile.sqlRevision}));
+    case 'list_agent_profiles':return profiles.map(profile => ({...profile,groupId:agentGroup.deleted ? null : profile.groupId ?? null,adapter,revision:profile.sqlRevision}));
     case 'list_objects':
       if(retryDirectory && ++directoryAttempts===1) throw Error('目录不可用');
       return [['orders','customers','products','sales','shipments','regions'].map(name=>({name,schema:null,kind:'table'})),args.revision];
@@ -780,6 +786,58 @@ async function testWriteApproval() {
   await pause();
   assert(nameReads===reads, '空队列触发连接列表重新计算，额外读取 '+(nameReads-reads)+' 次');
 }
+const buttonText = (container,label) => () => all(container+' button').find(node=>node.textContent===label);
+const mcpNav = label => click(buttonText('.mc-nav',label));
+function checkMcpLayout() {
+  for (const selector of ['.mc-nav','.mc-content','.mc-bar']) {
+    const node=find(selector);
+    assert(node.scrollWidth<=node.clientWidth,selector+' 横向溢出');
+  }
+  visible('.mc-bar [aria-label="刷新 MCP"]','刷新 MCP');
+  visible('.mc-nav button:last-child','返回工作台');
+}
+async function openMcp() {
+  await click('.global-tools .mcp-trigger');
+  await wait(()=>find('.mc-content:not([inert]) .issue-key'),'未进入 MCP 密钥列表');
+  assert(find('.mc-nav [aria-current="page"]')?.textContent==='密钥' && !find('.settings[open]'),'MCP 快捷入口未进入独立工作区');
+  checkSelectedRow('.mc-nav [aria-current="page"]');
+  visible('.issue-key','创建密钥');
+  checkMcpLayout();
+}
+async function createKey() {
+  await click('.issue-key');
+  await wait(()=>find('.mcp-modal[open] [aria-label="密钥名称"]'),'创建密钥窗口未打开');
+  visible('.mcp-modal .primary','提交创建密钥');
+  assert(find('.mcp-modal .primary').disabled,'允许提交空名称');
+  await set(find('[aria-label="密钥名称"]'),fixtureClient.name);
+  await click('.mcp-modal .primary');
+  await wait(()=>find('.mc-content:not([inert]) .mc-heading h2')?.textContent===fixtureClient.name,'签发后未进入新密钥');
+  assert(find('.mc-tabs [aria-pressed=true]')?.textContent==='数据库权限' && find('.mc-empty')?.textContent.includes('尚未授权数据库'),'新密钥未进入空授权页');
+  assert(!ipcCalls.some(([cmd])=>cmd==='reveal_agent_key' || cmd==='pair_agent'),'创建密钥时自动读取了原文或授予了对象权限');
+}
+async function editKeyGrant() {
+  await openMcp();
+  await click('.mc-keys .mc-name');
+  if (retryDirectory) {
+    await click(buttonText('.mc-grant-row','编辑'));
+  } else {
+    await click('.mc-empty button.primary');
+    await click('.mc-pick-row input');
+    await click('.mc-bottom .primary');
+  }
+  await wait(()=>find('.agent-dialog[open] .agent-context bdi')?.textContent===fixtureClient.name,'密钥未带入授权编辑器');
+  assert(find('#agent-heading bdi').textContent===profiles[0].name,'编辑器目标连接错误');
+}
+async function viewTable(name) {
+  if (!find('.access-objects').checkVisibility()) await click('.access-tabs button:first-child');
+  await click('[aria-label="查看 '+name+'"]');
+  await wait(()=>find('.field-heading strong')?.textContent===name,'未切换到 '+name);
+}
+async function permissionTab(write) {
+  const tab=write ? '.agent-mode button:last-child' : '.agent-mode button:first-child';
+  if (!find(tab+'[aria-pressed=true]')) await click(tab);
+  assert(find(tab+'[aria-pressed=true]') && !find(write ? '.agent-columns' : '.write-actions'),'读取和写入未分栏');
+}
 async function test() {
   await import('../src/main');
   await wait(() => all('.connection-row').length===profiles.length && !find('.title-actions button:nth-child(2)').disabled,'未加载连接或设置');
@@ -867,14 +925,13 @@ async function test() {
       await click('[aria-label="编辑连接 本地分析 · 订单"]');visible('.profile-dialog .dialog-header','连接标题');
       visible('.profile-dialog .dialog-footer [type=submit]','保存连接');visible('#connection-name','连接名称');
     } else if (['agent','agent-key','agent-drafts','agent-groups'].includes(stage)) {
-      await click('.global-tools button:nth-child(2)');
-      await wait(()=>find('.issue-key:not(:disabled)'),'未能生成密钥');
-      assert(find('.settings[open] [aria-current="page"]')?.textContent.includes('MCP'), 'MCP 快捷入口未进入统一设置页面');
-      checkSelectedRow('.settings nav [aria-current="page"]');
-      assert(find('.service-line input')?.value==='http://127.0.0.1:18765/mcp' && !find('.agent-dialog, .agent-config'), '全局设置接入信息错误');
-      visible('.settings [aria-label="接入接口"]','接口'); visible('.issue-key','生成密钥');
-      assert(find('.settings article').scrollWidth===find('.settings article').clientWidth,'全局设置横向溢出');
+      const sqlBefore=editor().state.doc.toString(), tabCount=tabs().length;
+      await openMcp();
       if (stage==='agent') {
+        await mcpNav('设置');
+        await wait(()=>find('.service-line input')?.value==='http://127.0.0.1:18765/mcp','全局设置接入信息错误');
+        visible('.service-line [aria-label="接入接口"]','接口');
+        checkMcpLayout();
         const selector = '[aria-label="全局 Agent 写入默认行为"]';
         const requests = () => ipcCalls.filter(([name]) => name==='change_agent_policy').map(([,args]) => args);
         assert(find(selector).value==='disabled','新工作区应禁止 Agent 写入');
@@ -884,9 +941,14 @@ async function test() {
         await click('.confirm-action button:last-child');
         await wait(()=>!find(selector).disabled && find(selector).value==='confirm','保存后未重新加载逐次确认');
         assert(requests().length===2 && !requests()[0].apply && requests()[1].apply && globalWrite==='confirm','逐次确认应先预览再保存一次');
-        await click('.settings > footer .primary');
-        await wait(()=>!find('.settings[open]'),'设置未关闭');
-        await click('.global-tools button:nth-child(2)');
+        const mode=find(selector);
+        assert(mode.clientWidth>=parseFloat(getComputedStyle(mode).fontSize)*9,'默认写入方式文字空间不足');
+        await mcpNav('返回工作台');
+        await wait(()=>!find('.mc-workspace'),'MCP 工作区未关闭');
+        assert(tabs().length===tabCount && editor().state.doc.toString()===sqlBefore,'返回工作台后丢失查询标签或 SQL 草稿');
+        await wait(()=>find('.result-grid tr.data-row'),'返回工作台后丢失查询结果');
+        await click('.global-tools [aria-label="设置"]');
+        await click(buttonText('.settings nav','MCP 管理'));
         const control = await wait(()=>find(selector+':not(:disabled)'),'重新打开后缺少全局策略');
         assert(control.value==='confirm','重新打开后丢失逐次确认');
         await set(control,'disabled');
@@ -913,53 +975,71 @@ async function test() {
           assert(control.value==='confirm' && requests().filter(args=>args.apply).length===1,'取消默认允许后写入策略发生变化');
         }
       } else if (stage==='agent-key') {
-        await click('.issue-key');
-        await wait(()=>find('.mcp-issued[open] .primary'),'密钥窗口未打开');
-        visible('.mcp-issued .primary','已保存密钥');visible('.mcp-issued [aria-label="复制密钥"]','复制密钥');
-        assert(find('.mcp-issued [aria-label="密钥"]').type==='password','密钥未遮挡');
+        await createKey();
+        visible('.mc-meta .mc-copy','复制密钥');
+        await click(buttonText('.mc-tabs','接入配置'));
+        const keyInput=find('.mc-secret [aria-label="密钥"]');
+        const masked=()=>keyInput.type==='password' && !keyInput.value.includes(mockSecret);
+        assert(masked() && !find('.mc-config').textContent.includes(mockSecret),'密钥未遮挡');
+        visible('.mc-secret .mc-copy','接入配置复制密钥');
+        const copied=[];
+        Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>copied.push(value)},configurable:true});
+        for (let n=1;n<=2;n++) {
+          await click('.mc-secret .mc-copy');
+          assert(copied.length===n && copied.at(-1)===mockSecret && masked() && ipcCalls.filter(([cmd])=>cmd==='reveal_agent_key').length===n,'重复复制未重新读取密钥或暴露原文');
+        }
+        await click('[aria-label="显示密钥"]');
+        assert(keyInput.type==='text' && keyInput.value===mockSecret,'手动显示密钥失败');
+        window.dispatchEvent(new Event('blur'));
+        await wait(masked,'失焦未清除密钥原文');
+        await click(buttonText('.mc-config','重新检测'));
+        await wait(()=>find('.mc-config > [role=status]')?.textContent.includes('认证通过'),'本机密钥认证未通过');
+        assert(['接口检测通过','0 个可用','暂无成功记录'].every(s=>find('.mc-config').textContent.includes(s)),'服务状态、授权或调用记录混淆');
+        checkMcpLayout();
       } else if (stage==='agent-groups') {
-        await click('.issue-key');
-        await wait(()=>find('.mcp-issued[open] .primary'),'分组策略场景未能签发 Key');
-        // 模拟渲染较慢，用户在关闭密钥窗口的下一帧之前开始筛选。
+        // 在关闭创建窗口的下一帧之前进入连接筛选，迟到的回焦不应抢占输入框。
         const schedule = window.requestAnimationFrame;
         const queued = [];
         window.requestAnimationFrame = callback => queued.push(callback);
         try {
-          await click('.mcp-issued[open] .primary');
-          await wait(()=>find('.mcp-next input:enabled'),'签发后无法继续筛选连接');
-          find('.mcp-next input').focus();
+          await createKey();
+          await click('.mc-empty button.primary');
+          await wait(()=>find('[aria-label="搜索授权连接"]:enabled'),'签发后无法继续筛选连接');
         } finally {
           window.requestAnimationFrame = schedule;
           for (const callback of queued) callback(performance.now());
         }
-        await wait(()=>find('.mcp-group-row'),'Key 签发后未显示分组');
-        const sources=(global,group,connection)=>find('.mcp-policy-sources')?.textContent.includes('全局 '+global+' · 分组 '+group+' · 连接独立设置 '+connection);
-        assert(sources(memberCount+1,0,0),'新密钥统计错误');
-        const search=find('.mcp-next input'), target=find('.mcp-next select'), go=find('.mcp-next button');
-        assert(search && target && go.disabled,'多个连接未选择时不可直接跳转');
+        const search=find('[aria-label="搜索授权连接"]'),go=find('.mc-bottom button.primary');
+        const matches=()=>all('.mc-pick-row');
+        assert(go.disabled && matches().length===memberCount+1,'未选连接时允许授权或连接数量不符');
         assert(document.activeElement===search,'关闭密钥弹窗后抢走筛选框焦点：'+document.activeElement?.className);
         search.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
         await set(search,'kaifa');
-        assert(target.options.length===memberCount+2 && document.activeElement===search,'组字期间提前筛选或丢失焦点');
+        assert(matches().length===memberCount+1 && document.activeElement===search,'组字期间提前筛选或丢失焦点');
         await set(search,'开发环境');
         search.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));await pause();
-        assert(target.options.length===memberCount+1 && go.disabled,'分组筛选混入其他连接');
+        assert(matches().length===memberCount && go.disabled,'分组筛选混入其他连接');
         await set(search,'不存在的连接');
-        assert(target.disabled && go.disabled && !target.value,'空结果仍可前往授权');
+        assert(!matches().length && go.disabled && find('.mc-scroll [role=status]'),'空结果仍可前往授权或缺少提示');
         await set(search,'本地分析');
-        assert(target.value==='db-0' && target.selectedOptions[0].textContent.includes('开发环境 · 本地 · sqlite'),'缺少目标分组、环境或类型');
-        assert(find('.mcp-next [role=status] bdi')?.textContent===target.selectedOptions[0].textContent,'未完整显示目标摘要');
-        const mode=find('.mcp-write-default select');
-        assert(mode.clientWidth>=parseFloat(getComputedStyle(mode).fontSize)*9,'默认写入方式文字空间不足');
+        assert(matches().length===1 && find('.mc-section strong').textContent==='开发环境' && ['本地分析 · 订单','本地','SQLite','未授权'].every(s=>matches()[0].textContent.includes(s)),'缺少目标分组、环境、类型或授权状态');
         await set(search,'SQLITE');
-        assert(!find('.mcp-next [role=status]'),'未选择目标时仍显示旧摘要');
-        assert(target.options.length===memberCount+2 && !target.value && go.disabled,'驱动匹配或清除旧目标失败');
+        assert(matches().length===memberCount+1 && go.disabled,'驱动匹配或选择状态错误');
         await set(search,'测试连接 002');
-        assert(target.value==='db-1','唯一匹配目标错误');
-        assert(!go.disabled,'唯一匹配后跳转按钮仍禁用');
+        assert(matches().length===1 && find('.mc-pick-row bdi').textContent==='测试连接 002' && go.disabled,'唯一匹配目标错误或未经勾选即授权');
         assert(document.activeElement===search,'唯一匹配后丢失筛选焦点');
-        assert(find('.settings article').scrollWidth<=find('.settings article').clientWidth,'筛选连接工具横向溢出');
-        await click('.mcp-more > summary');
+        await click('.mc-pick-row input');
+        await set(search,'订单');
+        assert(!go.disabled && find('.mc-bottom [role=status]').textContent.includes('筛选隐藏 1 个') && !find('.mc-pick-row input').checked,'跨搜索选择错误');
+        profiles[1].sqlRevision='replaced';
+        await click('[aria-label="刷新 MCP"]');
+        await wait(()=>go.disabled && find('.mc-bottom [role=status]').textContent.includes('已排除变更目标'),'目标变更后仍可授权');
+        checkMcpLayout();
+        await mcpNav('数据库权限');
+        await click(buttonText('.mc-heading','分组权限'));
+        const groupKey=find('[aria-label="分组权限密钥"]');
+        assert(!groupKey.value && !find('.mcp-group-policy'),'未选择密钥时带入了其他密钥的策略');
+        await set(groupKey,'fixture');
         await wait(()=>find('.mcp-group-row strong'),'未显示分组');
         assert(find('.mcp-group-row strong').textContent==='开发环境' && find('.mcp-group-row').textContent.includes(memberCount+' 个连接'),'分组内容未载入');
         await wait(()=>find('.mcp-group-policy button.bordered')?.textContent==='独立设置','未显示此密钥的分组策略：'+(find('.mcp-group-row')?.innerText ?? '分组行不存在'));
@@ -982,18 +1062,17 @@ async function test() {
         const defaultAccess='[aria-label="开发环境默认权限"]';
         await wait(()=>find(defaultAccess),'分组独立策略未加载');
         assert(find(defaultAccess).value==='structure','独立策略没有代入上级默认权限');
-        assert(sources(1,memberCount,0),'独立分组计数错误');
+        assert(groupSummary().includes('独立策略') && groupKey.value==='fixture','独立策略未关联当前密钥');
         assert(!groupSummary().includes('Agent 写入策略') && find('.mcp-group-policy .access-choices')?.children.length===2,'独立分组应使用可编辑策略和两项上级操作');
-        await set(find('[aria-label="当前密钥"]'),'second');
-        assert(!find('.mcp-next input').value && !find('.mcp-next select').value && find('.mcp-next button').disabled,'切换密钥残留原筛选或目标');
+        await set(groupKey,'second');
         await wait(()=>find('.mcp-group-policy [role=alert] button'),'分组读取失败缺少重试');
         assert(!find('.mcp-group-policy').textContent.includes('独立策略') && !find(defaultAccess),'分组读取失败仍显示独立配置');
         assert(!groupSummary(),'读取失败时不应保留上一把密钥的写入提示');
         await click('.mcp-group-policy [role=alert] button');
-        await wait(()=>sources(memberCount-4,0,5) && find('.mcp-group-policy')?.textContent.includes('跟随全局默认') && !find(defaultAccess),'切换后仍显示前一密钥的配置');
+        await wait(()=>groupKey.value==='second' && groupSummary().includes('跟随全局默认') && !find(defaultAccess),'切换后仍显示前一密钥的配置');
         assert(groupSummary().includes('Agent 写入策略 每次确认'),'重新读取后缺少写入确认方式');
-        await set(find('[aria-label="当前密钥"]'),'fixture');
-        await wait(()=>sources(1,memberCount,0) && find(defaultAccess)?.value==='structure','切回后分组计数或策略错误');
+        await set(groupKey,'fixture');
+        await wait(()=>groupSummary().includes('独立策略') && find(defaultAccess)?.value==='structure','切回后分组策略错误');
         await set(find(defaultAccess),'deny');
         await wait(()=>find('.confirm-action'),'修改分组默认权限时未显示确认');
         await click('.confirm-action button.danger');
@@ -1135,11 +1214,11 @@ async function test() {
         await click('.confirm-action button.danger');
         await wait(()=>find('.mcp-members')?.textContent.includes('已保存 1 个连接'),'暂停时未保存配置');
         assert(find('.mcp-members').textContent.includes('全局访问已暂停') && batchCalls().at(-1).apply,'保存配置不应恢复访问');
-        await set(find('[aria-label="当前密钥"]'),'second');
+        await set(groupKey,'second');
         const inherited=theme==='light' ? '禁止' : '默认允许（仅限已授权动作）';
         await wait(()=>groupSummary().includes('Agent 写入策略 '+inherited),'跟随分组应显示最新的全局写入策略');
         assert(!find('.mcp-group-policy .access-choices') && find('.mcp-group-policy').scrollWidth<=find('.mcp-group-policy').clientWidth,'更新后应隐藏无效操作，写入摘要不应溢出');
-        await set(find('[aria-label="当前密钥"]'),'fixture');
+        await set(groupKey,'fixture');
         await wait(()=>groupSummary().includes('独立策略'),'切回后仍显示另一把密钥的跟随策略');
         assert(ipcCalls.filter(([cmd])=>cmd==='change_agent_scope_policy').length===2,'查看跟随策略时发生写入');
         await click('.mcp-members summary');
@@ -1149,17 +1228,30 @@ async function test() {
         await wait(()=>!find('.mcp-group-row'),'重新确认后分组仍存在');
         assert(deletes().length===2 && deletes()[1][1].revision===3,'重新确认版本错误');
       } else if (stage==='agent-drafts') {
-        await click('.mcp-more > summary');
+        await click('.issue-key');
+        await set(find('[aria-label="密钥名称"]'),'本地分析助手');
+        const expiry=find('[aria-label="密钥到期时间"]');
+        await set(expiry,'2000-01-01T12:00');
+        assert(find('.mcp-modal .primary').disabled && find('.mcp-modal [role=alert]'),'过期时间未阻止创建密钥');
+        await click(buttonText('.mcp-modal','1 天'));
+        assert(Date.parse(expiry.value)>Date.now() && !find('.mcp-modal .primary').disabled,'密钥有效期快捷选择未生效');
+        await click(buttonText('.mcp-modal','取消'));
+        await click('.confirm-action button.danger');
+        assert(!find('.mcp-modal') && !ipcCalls.some(([cmd])=>cmd==='issue_agent_key'),'放弃草稿后签发了密钥');
+        await mcpNav('设置');
         await set(find('[aria-label="本机端口"]'),'65536');
-        await set(find('.mcp-more input[aria-label="新密钥名称"]'),'本地分析助手');
-        await click('.mcp-more [aria-label="密钥有效期快捷选择"] button');
-        await click('.mcp-more fieldset:last-child .mcp-help summary');
+        await click('.mcp-management .mcp-help summary');
         await set(find('[aria-label="附加高风险词"]'),'工号，cust_id');
-        const article=find('.settings article');
-        assert(article.scrollWidth===article.clientWidth && find('#port-error'), '高级设置横向溢出或缺少输入反馈');
-        const footer=find('.settings > footer');
-        assert(footer.scrollWidth===footer.clientWidth && footer.innerText.includes('本机端口、附加敏感词'), '草稿说明不完整或溢出');
-        visible('.settings > footer .primary','关闭设置');
+        checkMcpLayout();
+        assert(find('#port-error') && buttonText('.mc-content','应用端口')().disabled,'非法端口缺少反馈或仍可提交');
+        assert(find('.mc-bar').innerText.includes('设置未保存'),'缺少草稿说明');
+        await mcpNav('密钥');
+        await mcpNav('返回工作台');
+        assert(find('.confirm-action')?.textContent.includes('放弃 MCP 草稿') && document.activeElement?.textContent==='取消','未确认即退出或未默认取消');
+        await click('.confirm-action button:first-child');
+        await mcpNav('设置');
+        assert(find('[aria-label="本机端口"]').value==='65536' && find('[aria-label="附加高风险词"]').value==='工号，cust_id','切页或取消退出后草稿丢失');
+        const article=find('.mc-content');
         article.scrollTop=article.scrollHeight; await pause();
         visible('.save-terms','保存敏感词'); visible('.save-terms + button','还原敏感词');
       }
@@ -1167,7 +1259,14 @@ async function test() {
       await click('[aria-label="编辑连接 本地分析 · 订单"]');await click('.open-agent');
       await wait(()=>find('.tree-object button'),'未能打开权限目录');
       if (stage==='agent-limits') {
+        const editor=find('.agent-dialog .agent-editor > form');
+        const main=find('.agent-primary');
+        const settings=find('.grant-settings');
+        assert(editor && main && settings,'高级设置与授权主区必须同属可滚动表单');
+        if (innerWidth > 1000) assert(settings.getBoundingClientRect().left >= main.getBoundingClientRect().right - 2,'宽窗高级设置未位于对象范围右侧');
+        else assert(settings.getBoundingClientRect().top >= main.getBoundingClientRect().bottom - 2 && !find('.grant-limits').open,'窄窗高级设置未折叠到主区下方');
         await click('.grant-limits summary');
+
         await set(find('.grant-controls [max="100"]'),'10');
         await set(find('.grant-controls [max="256"]'),'8');
         await set(find('.grant-controls [max="30"]'),'4');
@@ -1191,42 +1290,51 @@ async function test() {
         assert(find('.audit-dialog .history-table').clientHeight>=108,'记录区不足以查看表头和两行记录');
       }
     } else if (retryDirectory) {
-      await click('[aria-label="编辑连接 本地分析 · 订单"]');
-      await click('.open-agent');
+      await editKeyGrant();
       const metadataCalls = () => ipcCalls.filter(([cmd])=>cmd==='sqlite_agent_write_columns');
       const retry = () => all('.agent-dialog button').find(node=>node.textContent==='重试读取对象');
       await wait(retry,'目录不可用时缺少重试');
       assert(metadataCalls().length===0,'目录不可用时提前读取写入字段');
       await click(retry);
-      await click('[aria-label="查看 orders"]');
+      await viewTable('orders');
+      await permissionTab(true);
       await wait(()=>find('[aria-label="orders 可写字段 customer"]')?.checked,'一次目录重试后未显示原写入字段');
       assert(find('[aria-label="orders 更新"]').checked && !find('[aria-label="orders 删除"]').checked && !find('[aria-label="orders 新增"]').checked,'重试改变了写入动作');
       assert(find('[aria-label="本连接写入确认方式"]').value==='confirm','重试改变了确认方式');
       assert(directoryAttempts===2 && metadataCalls().length===1,'重复读取目录或表结构');
       assert(!ipcCalls.some(([cmd])=>['pair_agent','change_agent_scope_policy','revoke_agent'].includes(cmd)),'重试改动了授权');
     } else if (stage==='agent-write-scope') {
-      await click('[aria-label="编辑连接 本地分析 · 订单"]');await click('.open-agent');
+      await editKeyGrant();
       const policy = () => find('[aria-label="本连接写入确认方式"]');
       const action = name => '.write-actions [aria-label="orders '+name+'"]';
       const submit = '.agent-dialog [type=submit]';
       const saved = () => ipcCalls.filter(([name])=>name==='pair_agent');
       await wait(()=>policy()?.value==='confirm','未读取上级写入策略');
+      await permissionTab(true);
       await set(policy(),'allow');
+      await click('.grant-limits summary');
       await click('[data-rule=follow]');
       assert(policy().value==='confirm','跟随上级未重置写入方式');
-      await click('[aria-label="查看 orders"]');
-      await click('.agent-columns input');
-      await click('.agent-columns label:nth-child(2) input');
+      await click('.grant-limits summary');
+      await viewTable('orders');
+      const readColumn = async name => {
+        await permissionTab(false);
+        await click('.agent-columns [aria-label="'+name+'"]');
+        await permissionTab(true);
+      };
+      await click('.agent-columns [aria-label="id"]');
+      await click('.agent-columns [aria-label="customer"]');
       await click('[data-rule=query]');
+      checkSelectedRow('[data-rule=query][aria-pressed=true]');
+      if (find('.access-objects').checkVisibility()) checkSelectedRow('.tree-object[data-current=true]');
+      await permissionTab(true);
       await set(policy(),'allow');
       assert(find('[data-rule=query]').getAttribute('aria-pressed')==='true','切换写入策略重置读取权限');
-      checkSelectedRow('.tree-object[data-current=true]');
-      checkSelectedRow('[data-rule=query][aria-pressed=true]');
       await click(action('删除'));
-      await click('.agent-columns input');
+      await readColumn('id');
       assert(['新增','更新','删除'].every(name=>find(action(name)).disabled && !find(action(name)).checked),'撤回主键读取后仍有写入动作');
       assert(find('.write-actions').textContent.includes('还需选择 id'),'未说明缺少的主键');
-      await click('.agent-columns input');
+      await readColumn('id');
       assert(!find(action('删除')).checked,'恢复主键读取时恢复了删除动作');
       await click(action('删除'));
       await click('.agent-dialog .confirm-name');await click(submit);
@@ -1234,47 +1342,57 @@ async function test() {
       assert(find('#confirm-title')?.textContent==='确认此连接默认允许写入' && document.activeElement?.textContent==='取消','免确认范围缺少二次确认或取消焦点');
       await click('.confirm-action button:first-child');
       assert(!saved().length,'取消免确认仍提交了授权');
+      await permissionTab(false);
       await click('[data-rule=query]');
-      assert(policy().value==='disabled' && !find(action('删除')).checked,'允许只读仍保留写入授权');
+      await permissionTab(true);
+      assert(policy().value==='allow' && find(action('删除')).checked,'切换读取面板重置了独立写入草稿');
+      await set(policy(),'disabled');
+      assert(!find(action('删除')).checked && find(action('删除')).disabled,'禁止写入后仍保留写入授权');
       await set(policy(),'confirm');
       assert(!find(action('删除')).checked,'重新启用写入恢复了已清除的删除动作');
-      const view = table => click('[aria-label="查看 '+table+'"]');
-      const readColumn = index => click('.agent-columns label:nth-child('+index+') input');
+      const view = async table => {
+        await permissionTab(false);
+        await viewTable(table);
+        await permissionTab(true);
+      };
       const tableAction = (table,name) => find('.write-actions [aria-label="'+table+' '+name+'"]');
       const locked = table => ['新增','更新','删除'].every(name=>tableAction(table,name)?.disabled && !tableAction(table,name).checked);
       const explain = text => wait(()=>find('.write-actions')?.textContent.includes(text),'缺少写入提示 '+text);
       await click(action('新增'));await click(action('可写字段 id'));await click(action('更新'));
-      await view('customers');await readColumn(1);
+      await view('customers');await readColumn('id');
       await explain('还需选择 customer');
       assert(locked('customers'),'复合主键不完整仍允许写入');
       await click('.agent-dialog .confirm-name');
-      assert(find(submit).disabled && find('.agent-write-policy').textContent.includes('非主键'),'切表后仅主键更新仍可保存');
-      await readColumn(2);
+      assert(find(submit).disabled && find('.agent-dialog .dialog-fields').textContent.includes('非主键'),'切表后仅主键更新仍可保存');
+      await readColumn('customer');
       assert(tableAction('customers','更新').disabled,'仅有复合主键时开放了更新');
-      await click(()=>tableAction('customers','删除'));await readColumn(2);
+      await click(()=>tableAction('customers','删除'));await readColumn('customer');
       assert(locked('customers'),'撤回复合主键时保留写入');
-      await readColumn(2);
+      await readColumn('customer');
       assert(!tableAction('customers','删除').checked,'补齐复合主键后恢复了删除');
       await view('orders');await click(action('更新'));await click(action('新增'));
-      await view('sales');await readColumn(1);
+      await view('sales');await readColumn('id');
       await wait(()=>releaseSalesMetadata,'未请求延迟结构');
       assert(locked('sales'),'等待表结构时允许写入');
-      await view('products');await readColumn(1);await explain('商品表结构暂不可用');
+      await view('products');await readColumn('id');await explain('商品表结构暂不可用');
       releaseSalesMetadata();await pause();
-      assert(locked('products') && find('.scope-query').checked,'迟到的表结构影响其他表的写入或查询');
+      assert(locked('products'),'迟到的表结构影响其他表的写入');
+      await permissionTab(false);
+      assert(find('.scope-query').checked,'结构读取失败影响商品表查询权限');
+      await permissionTab(true);
       await click('.agent-dialog .confirm-name');
       assert(!find(submit).disabled,'表结构失败阻止了纯读取授权');
       await click(()=>all('.write-actions button').find(node=>node.textContent==='重新读取表结构'));
       await wait(()=>!tableAction('products','删除')?.disabled,'重新读取后无法设置写入');
       assert(!tableAction('products','删除').checked,'重试自动授予了删除');
       for(const [table,reason] of [['shipments','生成列'],['regions','没有主键']]) {
-        await view(table);await readColumn(1);await explain(reason);
+        await view(table);await readColumn('id');await explain(reason);
         assert(locked(table),'不符合条件的表允许写入 '+table);
       }
       await view('orders');
       await click(action('更新'));
       await click('.agent-dialog .confirm-name');
-      assert(find(submit).disabled && find('.agent-write-policy').textContent.includes('选择可写字段'),'未选择写入字段仍可提交');
+      assert(find(submit).disabled && find('.agent-dialog .dialog-fields').textContent.includes('选择可写字段'),'未选择写入字段仍可提交');
       assert(find(action('可写字段 status')).disabled,'可选择未获读取权限的写入字段');
       await click(action('可写字段 customer'));
       assert(!find('.agent-dialog .confirm-name').checked,'写入范围变更未重置身份确认');
@@ -1283,9 +1401,9 @@ async function test() {
       assert(preview()?.includes('"orders" · 更新 · "customer"'),'更新范围预览不完整');
       await click('.confirm-action button:first-child');
       assert(!saved().length,'取消预览后仍保存了授权');
-      await click('.agent-columns label:nth-child(2) input');
+      await readColumn('customer');
       assert(!find(action('更新')).checked,'移除读取字段仍保留更新');
-      await click('.agent-columns label:nth-child(2) input');
+      await readColumn('customer');
       await click(action('更新'));await click(action('可写字段 customer'));
       await click(action('删除'));await click(action('更新'));
       await click('.agent-dialog .confirm-name');await click(submit);
@@ -1295,15 +1413,24 @@ async function test() {
       assert(saved()[0]?.[1].objects.some(item=>item.name==='products' && item.query && item.fields.join()==='id'),'未保留商品表读取权限');
       assert(saved().length===1 && grants?.length===1 && grants[0].object==='orders' && grants[0].actions.join()==='delete' && !grants[0].fields.length,'实际提交与预览不一致');
     } else if (stage==='agent-access' || stage==='agent-preview') {
-      await click('[aria-label="编辑连接 本地分析 · 订单"]');await click('.open-agent');
+      await editKeyGrant();
+      await wait(()=>find('.tree-object button'),'未加载对象目录');
       if(stage==='agent-preview') {
+        await click('[data-rule=query]');
         await click('[aria-label="勾选 orders"]');await click('[aria-label="勾选 customers"]');
-        await click('.batch-tools button');
-        await wait(()=>find('.draft-count').textContent.includes('10 个字段'),'批量未排除高风险字段');
+        await wait(()=>find('.draft-count').textContent.includes('8 个字段'),'批量选择未跳过敏感字段');
+        assert(['orders','customers'].every(name=>find('[aria-label="勾选 '+name+'"]').indeterminate),'部分字段授权未显示半选');
       }
-      await click('[aria-label="查看 orders"]');
-      await wait(() => find('.agent-columns input'),'字段未加载');await click('.agent-columns input');
-      await click('.agent-columns label:nth-child(3) input');await click('[data-rule=query]');
+      await viewTable('orders');
+      await wait(()=>find('.agent-columns input'),'字段未加载');
+      if (stage==='agent-preview') {
+        assert(['email','phone'].every(name=>!find('.agent-columns [aria-label="'+name+'"]').checked),'勾选对象时自动包含了敏感字段');
+        await click('.agent-columns [aria-label="email"]');
+      } else {
+        await click('.agent-columns [aria-label="id"]');
+        await click('.agent-columns [aria-label="status"]');
+        await click('[data-rule=query]');
+      }
       visible('.agent-dialog .review-name','按名称授权提示');
       await click('.agent-dialog .review-name');
       visible('.agent-dialog .confirm-name','按名称授权确认框');

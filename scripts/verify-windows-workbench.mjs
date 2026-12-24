@@ -1,8 +1,9 @@
-// 长会话仅支持调试包。Release 审批专项由 PowerShell 建立空白工作区并负责清理。
+// 本脚本的长会话仅支持调试包。Release 专项由 PowerShell 建立空白工作区映射，并在结束时移除映射。
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { mcpUi, verifyFirstUse } from './verify-first-use.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
@@ -289,7 +290,8 @@ async function prepare(page, samples) {
 
 // 在本次临时工作区内通过界面操作两个密钥。可选的图形客户端只在内存中使用合成密钥，不截取签发窗口。
 async function verifyMcp(page, app) {
-  const settings = page.locator('.settings');
+  const ui = mcpUi(page, button);
+  const { settings, config } = ui;
   const editor = page.locator('.profile-dialog');
   const access = page.locator('.agent-dialog');
   const confirm = page.locator('.confirm-action');
@@ -309,21 +311,23 @@ async function verifyMcp(page, app) {
   let guiFixture;
   const focused = locator => page.waitForFunction(node => node === document.activeElement, locator);
   async function issue(name) {
-    await settings.getByLabel('新密钥名称').fill(name);
-    await settings.locator('.issue-key').click();
-    const issued = settings.locator('.mcp-issued');
-    const address = await issued.getByLabel('接入接口',{exact:true}).inputValue();
-    if(name==='Alpha') assert.match(address,/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
-    else assert.equal(address, join(dirname(program),'dbspoke-mcp.exe'));
-    assert(await issued.getByLabel('密钥',{exact:true}).evaluate(e => e.type === 'password' && e.value.length === 64));
-    if (name==='Alpha' && process.env.DBSPOKE_TEST_INSPECTOR_WEB) {
-      guiFixture={address,token:await issued.getByLabel('密钥',{exact:true}).inputValue()};
+    await ui.create(name);
+    const token = await ui.reveal();
+    if (name === 'Alpha') {
+      const address = await config.getByLabel('接入接口', {exact:true}).inputValue();
+      assert.match(address, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+      if (process.env.DBSPOKE_TEST_INSPECTOR_WEB) guiFixture = {address, token};
+    } else {
+      await click(config, 'stdio');
+      assert.equal(await config.getByLabel('stdio 命令', {exact:true}).inputValue(), join(dirname(program),'dbspoke-mcp.exe'));
+      assert.equal(await config.getByLabel('环境变量', {exact:true}).inputValue(), 'DBSPOKE_AGENT_TOKEN');
     }
+    assert(await ui.reveal() === token, '切换接入方式或再次显示时密钥改变');
     assert.equal(grants().length, 0);
-    await click(issued,'已保存密钥');
-    await issued.waitFor({state:'detached'});
-    await settings.locator('.reset-key:enabled').waitFor();
-    assert.equal(await settings.locator('input[type=password]').count(),0);
+  }
+  async function advanced() {
+    const panel = access.locator('.grant-limits');
+    if (!await panel.evaluate(node => node.open)) await panel.locator('summary').click();
   }
   async function selectKey(name) {
     const id = Object.fromEntries(read('SELECT name,id FROM agent_clients'))[name];
@@ -339,7 +343,7 @@ async function verifyMcp(page, app) {
     assert(await button(editor,'MCP 权限').isDisabled());
     await editor.locator('#connection-name').fill(name);
     await click(editor,'MCP 权限');
-    await access.getByText('MCP 权限 · '+name,{exact:true}).waitFor();
+    await access.getByRole('heading',{name,exact:true}).waitFor();
     await access.locator('form').waitFor();
     await selectKey('Alpha');
   }
@@ -361,13 +365,11 @@ async function verifyMcp(page, app) {
     await access.locator('.connection-feedback .success').waitFor();
     await access.locator('fieldset:enabled').waitFor();
   }
-  await click(page.locator('.titlebar'), 'MCP 与 AI');
+  await ui.openSettings();
   await settings.getByRole('switch',{name:'本机 HTTP 服务',checked:false}).click();
-  await click(settings,'检测接入');
+  await click(settings,'检测服务');
   await settings.getByText('接口检测通过',{exact:true}).waitFor();
-  await settings.locator('.issue-key:enabled').waitFor();
   await page.screenshot({path:join(root,'mcp-settings.png')});
-  await settings.locator('.mcp-more > summary').click();
   const port = settings.getByLabel('本机端口', {exact:true});
   const terms = settings.getByLabel('附加高风险词');
   const actual = await port.inputValue();
@@ -377,50 +379,56 @@ async function verifyMcp(page, app) {
   try {
     const conflict = String(occupied.address().port);
     await port.fill(conflict);
-    await settings.getByText('批量恢复与敏感字段提示',{exact:true}).click();
+    await settings.getByText('批量恢复与敏感字段',{exact:true}).click();
     await terms.fill('draft_field');
-    await settings.getByLabel('新密钥名称').fill('Draft');
-    await click(settings,'1 小时');
-    await click(settings,'外观');
-    await page.keyboard.press('Escape');
+    await ui.go('密钥');
+    await click(ui.area, '创建密钥');
+    const draft = page.getByRole('dialog', { name: '创建密钥', exact: true });
+    await draft.getByLabel('密钥名称').fill('Draft');
+    await click(draft,'1 天');
+    const expiry = await draft.getByLabel('密钥到期时间').inputValue();
+    assert(Date.parse(expiry) > Date.now());
+    await click(draft,'取消');
     await focused(await button(confirm,'取消').elementHandle());
-    assert.match(await confirm.innerText(), /密钥名称、密钥有效期、本机端口、附加敏感词/);
     await click(confirm,'取消');
-    await settings.getByLabel('搜索设置').fill('端口');
+    assert.equal(await draft.getByLabel('密钥名称').inputValue(),'Draft');
+    assert.equal(await draft.getByLabel('密钥到期时间').inputValue(),expiry);
+    await click(draft,'取消');
+    await click(confirm,'放弃更改');
+    await ui.go('返回工作台');
+    await focused(await button(confirm,'取消').elementHandle());
+    assert.match(await confirm.innerText(), /端口、敏感词/);
+    await click(confirm,'取消');
+    await ui.go('设置');
     await terms.waitFor();
     assert.equal(await terms.inputValue(),'draft_field');
     assert.equal(await port.inputValue(),conflict);
-    assert.equal(await settings.getByLabel('新密钥名称').inputValue(),'Draft');
     await click(settings,'应用端口'); await click(confirm,'更换端口');
     await settings.locator('.service-line [role=alert]').filter({hasText:/端口/}).waitFor();
     assert.equal(await port.inputValue(),conflict);
     assert.deepEqual(read('SELECT enabled, port FROM agent_http'),[[1,Number(actual)]]);
-    await click(settings,'检测接入');
+    await click(settings,'检测服务');
     await settings.getByText('接口检测通过',{exact:true}).waitFor();
     assert.equal(await port.inputValue(),conflict);
     await click(settings,'还原端口');
     assert.equal(await port.inputValue(),actual);
-    await click(settings,'完成'); await click(confirm,'放弃草稿');
-    await settings.waitFor({state:'detached'});
+    await ui.go('返回工作台'); await click(confirm,'放弃草稿');
+    await ui.area.waitFor({state:'detached'});
     assert.deepEqual(read('SELECT count(*) FROM agent_clients'), [[0]]);
     assert.deepEqual(policy().sensitiveTerms ?? [],[]);
-    await click(page.locator('.titlebar'), 'MCP 与 AI');
-    await settings.locator('.mcp-more > summary').click();
-    assert.equal(await settings.getByLabel('新密钥名称').inputValue(),'');
-    assert.equal(await settings.getByLabel('生成或重置后的有效期').inputValue(),'');
+    await ui.openSettings();
+    await settings.getByText('批量恢复与敏感字段',{exact:true}).click();
     assert.equal(await terms.inputValue(),'');
-    console.log('PASS 草稿跨页与搜索、取消退出、端口冲突后自检、还原和放弃均未误写');
+    assert.equal(await port.inputValue(),actual);
+    console.log('PASS 创建取消、设置草稿跨页、取消退出、端口冲突后自检、还原和放弃均未误写');
   } finally { occupied.close(); }
   await issue('Alpha');
-  await settings.getByText('程序接入 · stdio',{exact:true}).click();
-  await click(settings,'使用 stdio 签发密钥');
   await issue('Bravo');
-  const keyChoice = await settings.getByLabel('当前密钥').inputValue();
-  await click(settings,'常规'); await click(settings,'MCP 与 AI');
-  assert.equal(await settings.getByLabel('当前密钥').inputValue(),keyChoice);
-  await button(settings,'返回 HTTP').waitFor();
+  await ui.go('密钥');
+  assert.deepEqual(await ui.area.locator('.mc-name bdi').allTextContents(), ['Alpha','Bravo']);
+  assert.equal(await ui.area.locator('input[type=password]').count(),0);
   assert.deepEqual(read('SELECT count(*) FROM agent_credentials WHERE length(token_hash)=32'),[[2]]);
-  await click(settings,'完成');
+  await ui.close();
   console.log('PASS 接口和两个空授权密钥');
 
   await open('DemoA');
@@ -454,7 +462,7 @@ async function verifyMcp(page, app) {
   assert.equal(grants().length,0);
   console.log('PASS 740×480 单栏键盘进入、字段搜索和对象往返，恢复宽窗后焦点留在对象上');
   await access.getByLabel('id',{exact:true}).check();
-  await click(access,'允许只读');
+  await click(access,'查询数据');
   await access.locator('.confirm-name').check();
   await click(access,'预览并应用');
   await confirm.getByText('orders · id · 只读查询',{exact:false}).first().waitFor();
@@ -471,6 +479,7 @@ async function verifyMcp(page, app) {
   assert(await retry.isEnabled());
   assert(await access.getByLabel('id',{exact:true}).isChecked());
   await retry.click(); await click(confirm,'放弃草稿');
+  await advanced();
   await access.locator('[data-rule=follow][aria-pressed=true]').waitFor();
   await access.getByText('授权草稿 · 0 个对象 · 0 个字段',{exact:true}).waitFor();
   assert.equal(await access.locator('.confirm-name').count(),0);
@@ -479,7 +488,7 @@ async function verifyMcp(page, app) {
   console.log('PASS SQLite 暂时不可读时提交失败，取消重读可继续编辑，确认重读后清空同版本草稿');
   await choose();
   await access.getByLabel('id',{exact:true}).check();
-  await click(access,'允许只读');
+  await click(access,'查询数据');
   assert(await access.locator('.scope-query').isChecked());
   assert(!await access.getByLabel('note',{exact:true}).isChecked());
   assert(await button(access,'预览并应用').isDisabled());
@@ -488,13 +497,13 @@ async function verifyMcp(page, app) {
   assert(!await access.locator('.confirm-name').isChecked());
   assert.equal(grants().length,0);
   await access.locator('.confirm-name').check();
-  assert.equal(await access.locator('.tree-summary').innerText(),'勾选对象可批量设置');
+  await access.locator('.tree-summary').getByText('已选 1 个对象',{exact:true}).waitFor();
   assert.equal(await access.locator('.tree-group small').innerText(),'已保存 0 / 2');
-  assert.equal(await access.locator('.tree-object small').innerText(),'草稿 · 只读 · 1 个字段');
+  assert.equal(await access.locator('.tree-object small').innerText(),'草稿 · 查询 · 1 个字段');
   assert.equal(await access.locator('.draft-count').innerText(),'授权草稿 · 1 个对象 · 1 个字段');
   await page.screenshot({path:join(root,'mcp-access.png')});
   await apply('orders · id · 只读查询');
-  await access.getByText('已保存 · 只读 · 1 个字段',{exact:true}).waitFor();
+  await access.getByText('已保存 · 查询 · 1 个字段',{exact:true}).waitFor();
   assert.equal(await access.locator('.tree-group small').innerText(),'已保存 1 / 2');
   assert.equal(connectionRule('Alpha',DemoA),'query');
   assert.equal(grants()[0].id,DemoA);
@@ -524,16 +533,16 @@ async function verifyMcp(page, app) {
   }
   const alphaGrant = grants()[0];
   await selectKey('Bravo');
-  await click(access,'允许只读');
+  await click(access,'查询数据');
   await choose();
   assert.equal(await access.locator('.agent-columns input:checked').count(),0);
-  await click(access,'全选并只读');
+  await click(access,'全选并查询');
   await access.locator('.confirm-name').check();
   await apply('id、note、status');
   assert.equal(grants().length,2);
   assert.equal(grants()[1].name,'Bravo');
   assert.equal(grants()[1].objects[0].fields.length,3);
-  await click(access,'仅结构');
+  await click(access,'查看结构');
   await click(access,'预览并应用');
   const affected = confirm.locator('details').filter({hasText:'受影响的密钥与连接'});
   await affected.waitFor();
@@ -545,33 +554,62 @@ async function verifyMcp(page, app) {
   assert.deepEqual(grants()[0],alphaGrant);
   assert.equal(grants()[1].objects[0].query,false);
   assert.equal(connectionRule('Bravo',DemoA),'structure');
-  await click(access,'允许只读');
-  await apply('不会新增对象或字段授权');
+  await click(access,'查询数据');
+  await apply('不新增对象或字段授权');
   assert.deepEqual(grants()[0],alphaGrant);
   assert.equal(grants()[1].objects[0].query,false);
   assert.equal(connectionRule('Bravo',DemoA),'query');
   await back();
   console.log('PASS 只读范围、按名确认、切换密钥、取消、独立收紧与放宽不恢复');
 
+  // 从设置返回同一工作区，双向核对已保存的字段，而不是只检查策略上限。
+  await click(page.locator('.titlebar'), '设置');
+  await click(page.locator('.settings nav'), 'MCP 管理');
+  await ui.go('数据库权限');
+  const tree = ui.area.locator('.mc-tree');
+  await tree.getByText('DemoB', { exact:true }).click();
+  await ui.area.getByText('暂无已授权密钥', { exact:false }).waitFor();
+  await tree.getByText('DemoA', { exact:true }).click();
+  const rows = ui.area.locator('.mc-grant-row');
+  await rows.nth(1).waitFor();
+  assert.equal(await rows.count(),2);
+  for (const [key, count, level] of [['Alpha',1,'查询数据'],['Bravo',3,'查看结构']]) {
+    const row = rows.filter({hasText:key});
+    await row.getByText(`1 个对象 · ${count} 个字段`, { exact:true }).waitFor();
+    await row.locator('bdi').click();
+    const detail = page.getByRole('dialog', {name:'权限详情'});
+    await detail.getByText(`orders · ${level}`, {exact:true}).click();
+    await detail.getByText(count === 1 ? 'id' : 'id、note、status', {exact:true}).waitFor();
+    await click(detail, '关闭权限详情');
+  }
+  await ui.select('Alpha');
+  assert.equal(await rows.count(),1);
+  await rows.getByText('DemoA',{exact:true}).waitFor();
+  await rows.getByText('1 个对象 · 1 个字段',{exact:true}).waitFor();
+  await ui.close();
+  console.log('PASS 设置入口、按连接反查两把密钥、按密钥反查连接和已保存的字段范围');
+
   await open('DemoB');
-  await click(access,'允许只读');
+  await click(access,'查询数据');
   await choose();
   await access.getByLabel('id',{exact:true}).check();
   assert(await access.locator('.scope-query').isChecked());
   await access.locator('.confirm-name').check();
   await apply('只读查询');
   assert.equal(grants().length,3);
+  await advanced();
   await click(access,'代入默认');
   await apply('将失去记录读取权限');
   assert.equal(connectionRule('Alpha',DemoB),'structure');
   await back();
-  await click(page.locator('.titlebar'), 'MCP 与 AI');
+  await ui.openSettings();
   await click(settings,'禁止访问');
   await click(confirm,'确认应用');
   await settings.getByText('全局设置已保存').waitFor();
   assert.equal(grants().length,3);
-  await click(settings,'完成');
+  await ui.close();
   await open('DemoB');
+  await advanced();
   await click(access,'跟随上级');
   await apply('对象授权将被撤销');
   assert.equal(grants().length,2);
@@ -593,24 +631,23 @@ async function verifyMcp(page, app) {
   console.log('PASS 代入与跟随、连接隔离、分别撤销两个密钥的授权');
 
   // 在真实 SQLite 元数据上验证附加词和跨表排除，模板不应自动选中任何字段。
-  await click(page.locator('.titlebar'), 'MCP 与 AI');
-  await settings.locator('.mcp-more > summary').click();
-  await settings.getByText('批量恢复与敏感字段提示',{exact:true}).click();
+  await ui.openSettings();
+  await settings.getByText('批量恢复与敏感字段',{exact:true}).click();
   await settings.getByLabel('附加高风险词').fill('staff_no，staff_no');
   await click(settings,'保存敏感词');
   await click(confirm,'确认应用');
   await settings.getByText('全局设置已保存').waitFor();
   assert.deepEqual(policy().sensitiveTerms,['staff_no']);
-  await click(settings,'完成');
+  await ui.close();
   await open('DemoA');
-  await click(access,'允许只读');
-  await access.locator('.grant-limits summary').click();
+  await click(access,'查询数据');
+  await advanced();
   const start = Math.floor(Date.now()/1000);
   await click(access,'临时排查 · 1 小时 / 10 行');
   await access.getByLabel('每页数据量（KiB）').fill('8');
   await access.getByLabel('读取超时（秒）').fill('4');
-  await access.getByLabel('常用模板名称').fill('对账');
-  await click(access,'保存当前限制');
+  await access.getByLabel('保存为模板').fill('对账');
+  await click(access,'保存模板');
   await access.getByText(/已添加模板/).waitFor();
   const template = () => JSON.parse(read('SELECT preferences FROM workspace_settings')[0][0]).grantTemplates;
   assert.equal(template().length,1);
@@ -620,11 +657,11 @@ async function verifyMcp(page, app) {
   assert.equal(await access.getByLabel('每页数据量（KiB）').inputValue(),'8');
   assert.equal(grants().length,0);
   assert.equal(await access.locator('.draft-count').innerText(),'授权草稿 · 0 个对象 · 0 个字段');
-  for (const name of ['orders','customers']) await access.getByLabel('勾选 '+name,{exact:true}).check();
-  assert.equal(await access.locator('.tree-summary span').innerText(),'批量选择 · 2 个对象');
-  assert.equal(await access.locator('.draft-count').innerText(),'授权草稿 · 0 个对象 · 0 个字段');
-  await click(access,'所选对象只读');
-  await access.getByText(/排除 2 个高风险字段/).waitFor();
+  for (const name of ['orders','customers']) await access.getByLabel('勾选 '+name,{exact:true}).click();
+  await access.getByText(/已跳过 2 个敏感字段/).waitFor();
+  await access.locator('.tree-summary').getByText('已选 2 个对象',{exact:true}).waitFor();
+  assert.equal(await access.locator('.draft-count').innerText(),'授权草稿 · 2 个对象 · 5 个字段');
+  assert.equal(grants().length,0);
   await click(access,'查看 customers');
   for (const field of ['phone','staff_no']) {
     const checkbox = access.getByRole('checkbox',{name:field,exact:true});
@@ -632,6 +669,7 @@ async function verifyMcp(page, app) {
     assert.equal(await checkbox.isChecked(),false);
   }
   verifyDescription(app, 'fields');
+  await access.locator('.agent-exclude summary').click();
   await access.getByLabel('跨表排除字段名').fill('note');
   await click(access,'跨表排除');
   await access.locator('.confirm-name').check();
@@ -647,17 +685,18 @@ async function verifyMcp(page, app) {
   assert(temporary.expires_at >= start+template()[0].durationSeconds && temporary.expires_at <= Math.floor(Date.now()/1000)+3600);
   assert.deepEqual(Object.fromEntries(temporary.objects.map(o=>[o.name,o.fields])),{customers:['id'],orders:['id','status']});
   assert(temporary.objects.every(o=>o.query));
-  await access.locator('.grant-limits summary').click();
+  await advanced();
   await click(access,'一周报表 · 7 天 / 100 行');
   assert.equal(await access.getByLabel('每页最多返回行数').inputValue(),'10');
   assert.equal(await access.getByLabel('每页数据量（KiB）').inputValue(),'8');
   assert.equal(await access.getByLabel('读取超时（秒）').inputValue(),'4');
   await click(access,'删除模板');await click(confirm,'删除模板');
-  await access.getByText(/已删除模板/).waitFor();
+  await access.getByText(/模板已删除/).waitFor();
   assert.equal(template().length,0);
   assert.equal(Date.parse(await access.getByLabel('本连接到期时间').inputValue())/1000,temporary.expires_at);
   await back();
   await open('DemoA');
+  await advanced();
   await click(access,'跟随上级');
   await click(access,'预览并应用');
   await confirm.getByText(/DemoA.*跟随上级/).first().waitFor();
@@ -1301,10 +1340,11 @@ async function runDesktop(folder, verify) {
       }), '无法显示 DBSpoke 标志 '+selector);
     }
     await verify(page, app, browser, webview);
-    execFileSync('pwsh.exe', ['-NoProfile', '-Command', `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`],
+    execFileSync('powershell.exe', ['-NoProfile', '-Command', `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`],
       { windowsHide: true });
-    const result = await Promise.race([exited, sleep(10000, [], { ref: false })]);
-    assert.equal(result[0], 0, '测试程序未正常退出');
+    const result = await Promise.race([exited, sleep(10000, null, { ref: false })]);
+    assert(result, `${folder}：测试程序未在 10 秒内正常退出`);
+    assert.equal(result[0], 0, `${folder}：测试程序未正常退出`);
   } finally {
     await browser?.close().catch(() => {});
     if (app.exitCode === null && !app.signalCode) { app.kill(); await exited; }
@@ -1317,8 +1357,8 @@ async function verifyGlobalWritePolicy() {
     (SELECT count(*) FROM agent_clients), (SELECT count(*) FROM agent_grants)
     FROM agent_policy WHERE id=1`);
   async function open(page, expected) {
-    await button(page.locator('.titlebar'), 'MCP 与 AI').click();
-    const selector = page.locator('.settings select[aria-label="全局 Agent 写入默认行为"]:enabled');
+    await mcpUi(page, button).openSettings();
+    const selector = page.locator('.mcp-settings select[aria-label="全局 Agent 写入默认行为"]:enabled');
     await selector.waitFor();
     assert.equal(await selector.inputValue(), expected);
     return selector;
@@ -1338,10 +1378,10 @@ async function verifyGlobalWritePolicy() {
     await control.selectOption('confirm');
     await preview('确认权限变化', initial);
     await button(dialog, '确认应用').click();
-    await page.locator('.settings').getByText('全局设置已保存').waitFor();
+    await page.locator('.mcp-settings').getByText('全局设置已保存').waitFor();
     saved = [[revision + 1, 'confirm', 0, 0]];
     assert.deepEqual(snapshot(), saved);
-    await button(page.locator('.settings'), '完成').click();
+    await mcpUi(page, button).close();
     await open(page, 'confirm');
     for (const stage of ['禁写', '风险提醒', '免确认预览']) {
       if (stage === '禁写') {
@@ -1361,12 +1401,12 @@ async function verifyGlobalWritePolicy() {
       assert.equal(await control.inputValue(), 'confirm', stage);
       assert.deepEqual(snapshot(), saved, stage);
     }
-    await button(page.locator('.settings'), '完成').click();
+    await mcpUi(page, button).close();
   });
   await runDesktop('policy-reopened', async page => {
     await open(page, 'confirm');
     assert.deepEqual(snapshot(), saved);
-    await button(page.locator('.settings'), '完成').click();
+    await mcpUi(page, button).close();
   });
   assert.deepEqual(snapshot(), saved);
   console.log('PASS 全局禁写起始、逐次确认保存、三处取消与重启后策略和版本，密钥和授权均为空');
@@ -1395,23 +1435,64 @@ if (globalWriteCheck) {
   await verifyGlobalWritePolicy();
 } else if (groupScale) {
   const { verifyGroupScale } = await import('./verify-group-scale.mjs');
-  await verifyGroupScale({ runDesktop, button, read, workspace, root, verifyAll:groupReads === '1' });
+  await withKeyCleanup(() => verifyGroupScale({ runDesktop, button, read, workspace, root, finish: finishKeyTest, verifyAll:groupReads === '1' }));
 } else if (writeCheck) {
   const { verifyHttpWrite } = await import('./verify-http-write.mjs');
-  await runDesktop('http-write', async page => {
+  await withKeyCleanup(() => runDesktop('http-write', async page => {
     await prepare(page);
     if (releaseApproval) checkTestProfiles();
     await verifyHttpWrite({page, button, read, root, workspace, runDesktop, approvalOnly:releaseApproval, releaseRecovery, releaseConcurrency, permissionRetry,
       mcpProgram:join(dirname(program),'dbspoke-mcp.exe')});
-  });
+    await finishKeyTest(page);
+  }));
 } else if (refresh) {
   const { verifyConnectionRefresh } = await import('./verify-connection-refresh.mjs');
   await verifyConnectionRefresh({ runDesktop, read, button, root });
 } else if (firstUse) {
-  const { verifyFirstUse } = await import('./verify-first-use.mjs');
   await verifyFirstUse({ runDesktop, prepare, read, button, catalogTables: Number(catalogTables ?? 0) });
 } else {
-  await verifyWorkbench();
+  if (mcp) await withKeyCleanup(verifyWorkbench);
+  else await verifyWorkbench();
+}
+
+// 系统凭据不会随测试工作区自动消失。若验收中断，仅重开本轮夹具，不重放业务动作。
+async function withKeyCleanup(verify) {
+  let failure;
+  try { await verify(); } catch (error) { failure = error; }
+  try {
+    if (existsSync(workspace) && read('SELECT count(*) FROM agent_clients')[0][0]) {
+      if (releaseApproval) throw Error('安装版写入验收中断，请在本轮隔离工作区核对 WriteTest 撤销状态');
+      await runDesktop(releaseGroup ? 'scale-reopen' : releaseInspector ? 'disabled' : 'cleanup', finishKeyTest);
+    }
+  } catch (cleanup) {
+    if (failure) throw new AggregateError([failure, cleanup], '专项验收和测试密钥清理均未完成');
+    throw cleanup;
+  }
+  if (failure) throw failure;
+}
+
+async function finishKeyTest(page) {
+  const ui = mcpUi(page, button);
+  await ui.open();
+  await revokeTestKeys(ui);
+  await ui.openSettings();
+  const service = ui.settings.getByRole('switch', {name:'本机 HTTP 服务', checked:true});
+  if (await service.count()) {
+    await service.click();
+    await button(page.locator('.confirm-action'), '关闭接口').click();
+    await ui.settings.getByRole('switch', {name:'本机 HTTP 服务', checked:false}).waitFor();
+  }
+  assert.deepEqual(read('SELECT enabled FROM agent_http'), [[0]]);
+  await ui.close();
+}
+
+async function revokeTestKeys(ui) {
+  const keys = read('SELECT name FROM agent_clients').flat();
+  const expected = writeCheck ? ['WriteTest'] : ['Alpha','Bravo'];
+  assert(new Set(keys).size === keys.length && keys.every(k => expected.includes(k)));
+  for (const name of keys) await ui.manage(name, '撤销密钥');
+  assert.deepEqual(read(`SELECT (SELECT count(*) FROM agent_clients), (SELECT count(*) FROM agent_credentials),
+    (SELECT count(*) FROM agent_grants), (SELECT count(*) FROM retired_agent_keys)`), [[0,0,0,0]]);
 }
 
 async function verifyWorkbench() {
@@ -1432,28 +1513,33 @@ async function verifyWorkbench() {
     const [[enabled, port]] = read('SELECT enabled, port FROM agent_http');
     assert(enabled === 1 && port >= 1024);
     await runDesktop('reopen', async page => {
-      await button(page.locator('.titlebar'), 'MCP 与 AI').click();
-      const settings = page.locator('.settings');
+      const ui = mcpUi(page, button);
+      await ui.openSettings();
+      const { settings } = ui;
       const service = settings.getByRole('switch', { name: '本机 HTTP 服务' });
       const endpoint = settings.getByLabel('接入接口', { exact: true });
       assert.equal(await endpoint.inputValue(), `http://127.0.0.1:${port}/mcp`);
-      await button(settings, '检测接入').click();
+      await button(settings, '检测服务').click();
       await settings.getByText('接口检测通过', { exact: true }).waitFor();
-      assert.equal(await settings.getByLabel('当前密钥').locator('option').count(), 2);
+      await ui.go('密钥');
+      assert.deepEqual(await ui.area.locator('.mc-name bdi').allTextContents(), ['Alpha','Bravo']);
+      await ui.openSettings();
       assert.equal(await settings.locator('input[type=password]').count(), 0);
       assert.deepEqual(read('SELECT count(*) FROM agent_grants'), [[0]]);
       await service.click();
       await button(page.locator('.confirm-action'), '关闭接口').click();
       await endpoint.waitFor({ state: 'detached' });
       assert.deepEqual(read('SELECT enabled, port FROM agent_http'), [[0, port]]);
-      await button(settings, '完成').click();
+      await revokeTestKeys(ui);
+      await ui.close();
     });
     await runDesktop('disabled', async page => {
-      await button(page.locator('.titlebar'), 'MCP 与 AI').click();
-      const settings = page.locator('.settings');
+      const ui = mcpUi(page, button);
+      await ui.openSettings();
+      const { settings } = ui;
       await settings.getByRole('switch', { name: '本机 HTTP 服务', checked: false }).waitFor();
       assert.equal(await settings.getByLabel('接入接口', { exact: true }).count(), 0);
-      await button(settings, '完成').click();
+      await ui.close();
     });
     assert.deepEqual(read('SELECT count(*) FROM agent_write_requests'), [[0]]);
     console.log('PASS 同版重开保留端口与授权状态，主动关闭接口后重开保持关闭');

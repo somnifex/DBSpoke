@@ -88,6 +88,12 @@ class PackageSetTest(unittest.TestCase):
                                 stdio_clients=packages.REQUIRED_STDIO_CLIENTS)
         self.deb = package
 
+    def test_tag_must_match_before_recording_inputs(self):
+        self.assertEqual(packages.prepare_build("v1.2.3"), "fixture")
+        with self.assertRaisesRegex(SystemExit, "版本标签"):
+            packages.prepare_build("v1.2.4")
+        self.assertFalse((self.root / "target/build-inputs.json").exists())
+
     def test_v1_requires_only_windows_x64_with_complete_records(self):
         folder = self.artifacts / 'win32'
         with self.assertRaisesRegex(SystemExit, '各一份'):

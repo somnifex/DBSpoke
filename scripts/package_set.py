@@ -82,12 +82,14 @@ def build_inputs():
     return {"revision": revision, "version": version, "inputs": hashes}
 
 
-def prepare_build():
+def prepare_build(tag=None):
     path = ROOT / "target/build-inputs.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     # 预检失败时，不能沿用上一次构建的记录。
     path.unlink(missing_ok=True)
     inputs = build_inputs()
+    if tag is not None and tag != f"v{inputs['version']}":
+        raise SystemExit("版本标签与项目版本不符")
     path.write_text(json.dumps(inputs, indent=2) + "\n", encoding="utf-8")
     return inputs["revision"]
 
@@ -173,5 +175,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-source", action="store_true", help="构建前核对提交和工作区")
     mode.add_argument("folder", nargs="?", type=Path, help="Windows x64 候选安装包及核对记录所在目录")
+    parser.add_argument("--tag", help="构建前核对的版本标签")
     args = parser.parse_args()
-    print(prepare_build() if args.check_source else json.dumps(verify_set(args.folder), indent=2))
+    if args.tag is not None and not args.check_source:
+        parser.error("--tag 需与 --check-source 一起使用")
+    print(prepare_build(args.tag) if args.check_source else json.dumps(verify_set(args.folder), indent=2))

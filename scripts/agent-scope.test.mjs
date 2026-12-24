@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { changeScope, differences, fieldCount, indexDirectory, objectKey, risk } from '../src/agentScope.ts';
+import { changeScope, differences, fieldCount, groupCheck, indexDirectory, objectCheck, objectKey, risk } from '../src/agentScope.ts';
 
 const table = (schema, name = 'orders') => ({ schema, name, kind: 'table' });
 const left = table('a'),
@@ -35,6 +35,44 @@ test('字段名、备注和附加字面词只在本地匹配', () => {
   assert.equal(risk('compass'), '');
   assert.equal(risk('abc', '', ['.*']), '');
   assert.equal(risk('org_code', '', ['ORG_']), '高风险');
+});
+
+test('对象与 Schema 三态反映选中字段，未加载、字段替换与缺项不会误报全选', () => {
+  const { items } = indexDirectory([left, right]);
+  const selected = grant('a', ['id', 'name']);
+  const states = new Map();
+  assert.equal(groupCheck(items, states), 'none');
+  assert.equal(objectCheck(undefined, columns(['id'])), 'none');
+  assert.equal(objectCheck(selected, undefined), 'partial');
+  assert.equal(objectCheck(selected, columns(['id', 'new'])), 'partial');
+  assert.equal(objectCheck(selected, catalog.get(objectKey(left))), 'partial');
+  states.set(objectKey(left), objectCheck(selected, columns(['name', 'id'])));
+  assert.equal(groupCheck(items, states), 'partial');
+  states.set(objectKey(right), 'partial');
+  assert.equal(groupCheck(items, states), 'partial');
+  states.set(objectKey(right), 'all');
+  assert.equal(groupCheck(items, states), 'all');
+  assert.equal(objectCheck(grant('a', ['id'], true), columns(['id', 'a.b']), true), 'all');
+});
+
+test('勾选直接补齐非敏感字段，保留已有手选和读写边界，失败整批不变', () => {
+  const original = [grant('a', ['mobile'])];
+  const result = changeScope(original, [left, right], catalog, 'selectQuery', false, '', ['name']);
+  assert.deepEqual(result.scope, [grant('a', ['id', 'mobile']), grant('b', ['id'], true)]);
+  assert.equal(result.excluded, 5);
+  assert.deepEqual(changeScope([], [left], catalog, 'select').scope, [grant('a', ['id', 'name'])]);
+  assert.deepEqual(changeScope([], [{ ...left, kind: 'view' }], catalog, 'selectQuery').scope, [grant('a', ['id', 'name'])]);
+  assert.deepEqual(changeScope([], [left], new Map([[objectKey(left), columns(['foo.bar', 'id'])]]), 'selectQuery', true).scope,
+    [grant('a', ['id'], true)]);
+  const failed = new Map(catalog);
+  failed.delete(objectKey(right));
+  assert.throws(() => changeScope(original, [left, right], failed, 'select'), /加载完成/);
+  failed.set(objectKey(right), columns(['password']));
+  assert.throws(() => changeScope(original, [left, right], failed, 'select'), /没有符合条件/);
+  failed.set(objectKey(right), Array.from({length:101}, (_,i) => ({name: 'field_' + i})));
+  assert.throws(() => changeScope(original, [left, right], failed, 'select'), /100 个字段/);
+  assert.deepEqual(original, [grant('a', ['mobile'])]);
+  assert.deepEqual(changeScope(result.scope, [right], new Map(), 'remove').scope, [result.scope[0]]);
 });
 
 test('同名对象分开选择，批量只读不扩大已选范围或隐式开放高风险字段', () => {

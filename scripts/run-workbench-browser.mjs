@@ -72,7 +72,10 @@ try {
     : [['workbench-browser', ['1100,780']], ['app-browser', ['740,480', '1280,820']],
       ['message-layout', ['740,480','1280,820']], ['category-layout', ['740,480','1280,820']]];
   writeFileSync(page, '<!doctype html><meta charset="utf-8"><style>output#result{display:none}</style><link rel="stylesheet" href="test.css"><output id="result">PENDING</output><div id="root"></div><script src="test.js"></script>');
+  const only = process.env.DBSPOKE_WORKBENCH_ENTRY;
+  if (only && !entries.some(([entry]) => entry === only)) throw Error('未找到工作台场景：' + only);
   for (const [entry, sizes] of entries) {
+    if (only && entry !== only) continue;
     await build({
       entryPoints: [`scripts/${entry}.jsx`], outfile: join(dir, 'test.js'),
       bundle: true, jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },

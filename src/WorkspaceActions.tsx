@@ -99,7 +99,7 @@ export function Welcome({logo, profiles, recent, labels, selected, choose, showC
       </section>)}
       <section className="welcome-learn">
         <button disabled={!ready || busy} onClick={sample}><DatabaseZap size={16}/>创建示例数据库</button>
-        <button disabled={!ready} onClick={agent}><Bot size={16}/>MCP 与 AI</button>
+        <button disabled={!ready} onClick={agent}><Bot size={16}/>MCP 管理</button>
       </section>
     </>}
   </div></section>;

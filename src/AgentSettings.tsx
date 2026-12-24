@@ -1,45 +1,26 @@
 import { useContext, useEffect, useRef, useState } from 'react';
-import {
-  Check,
-  Copy,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Plug,
-  X,
-  Activity,
-  ChevronRight,
-  CheckCircle2,
-  CircleAlert,
-  History,
-  Plus,
-  ShieldCheck,
-} from 'lucide-react';
-import { api, type AgentGroup, type AgentProfile, type AgentPolicy, type ClientInfo, type HttpStatus, type ScopePolicySnapshot } from './api';
-import { AgentAuditDialog } from './AgentAuditDialog';
+import { Check, Copy, Plug, Activity, ChevronRight, CheckCircle2, CircleAlert, Plus, ShieldCheck } from 'lucide-react';
+import { api, type AgentGroup, type AgentPolicy, type HttpStatus, type ScopePolicySnapshot } from './api';
 import { GroupMembers } from './GroupMembers';
-import { effectiveAccess, impactText, isProduction, levels, names, useAgentData, useExpiry } from './AgentPolicy';
+import { effectiveAccess, impactText, isProduction, levels, names, type AgentData } from './AgentPolicy';
 import { PreferencesContext } from './preferences';
 import { confirmAction } from './confirmAction';
 import { isImeKey } from './ime';
-import { SearchInput } from './SearchInput';
 import './agent.css';
 
-function CopyField({ value, label, secret = false }: { value: string; label: string; secret?: boolean }) {
+export function CopyField({ value, label }: { value: string; label: string }) {
   const input = useRef<HTMLInputElement>(null);
-  const [visible, setVisible] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'manual'>('idle');
-  const masked = secret && !visible;
   useEffect(() => {
     if (copyState !== 'copied') return;
     const timer = setTimeout(() => setCopyState('idle'), 2200);
     return () => clearTimeout(timer);
   }, [copyState]);
   useEffect(() => {
-    if (copyState !== 'manual' || masked) return;
+    if (copyState !== 'manual') return;
     input.current?.focus();
     input.current?.select();
-  }, [copyState, masked]);
+  }, [copyState]);
   async function copy() {
     if (copyState === 'copying') return;
     setCopyState('copying');
@@ -55,24 +36,12 @@ function CopyField({ value, label, secret = false }: { value: string; label: str
       <div className="field-row">
         <input
           ref={input}
-          type={masked ? 'password' : 'text'}
-          readOnly
+          type="text" readOnly
           aria-label={label}
           autoComplete="off"
           spellCheck={false}
           value={value}
         />
-        {secret && (
-          <button
-            type="button"
-            className="icon"
-            aria-label={visible ? '隐藏密钥' : '显示密钥'}
-            title={visible ? '隐藏密钥' : '显示密钥'}
-            onClick={() => setVisible(!visible)}
-          >
-            {visible ? <EyeOff size={16} /> : <Eye size={16} />}
-          </button>
-        )}
         <button type="button" aria-label={'复制' + label} className="bordered" aria-disabled={copyState === 'copying'} onClick={() => void copy()}>
           {copyState === 'copied' ? <Check size={15} /> : <Copy size={15} />}复制
         </button>
@@ -80,116 +49,30 @@ function CopyField({ value, label, secret = false }: { value: string; label: str
       <span role="status">
         {copyState === 'copying' && '正在复制…'}
         {copyState === 'copied' && '已复制'}
-        {copyState === 'manual' && (masked
-          ? '复制失败，请显示密钥后手动复制。'
-          : '已选中，请使用系统复制快捷键。')}
+        {copyState === 'manual' && '复制失败，请手动复制。'}
       </span>
     </div>
   );
 }
 
-// 明文只驻留在本次签发窗口。刷新列表不会重新生成密钥或关闭窗口。
-function NewKey({ name, value, endpoint, close }: { name: string; value: string; endpoint: string; close: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const node = dialog.current!;
-    node.showModal();
-    return () => node.close();
-  }, []);
-  const http = endpoint.startsWith('http://');
-  async function dismiss() {
-    if (await confirmAction('关闭密钥窗口', '关闭后无法再次查看密钥。', '已保存，关闭'))
-      close();
-  }
-  return (
-    <dialog
-      ref={dialog}
-      className="mcp-issued"
-      aria-labelledby="key-heading"
-      onCancel={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        void dismiss();
-      }}
-    >
-      <header className="dialog-header">
-        <h2 id="key-heading">{name} · 接入信息</h2>
-        <button type="button" className="icon" aria-label="关闭密钥窗口" onClick={() => void dismiss()}>
-          <X size={16} />
-        </button>
-      </header>
-      <div className="dialog-fields">
-        <strong>接入接口 · {http ? 'Streamable HTTP' : '本机 stdio'}</strong>
-        <CopyField label="接入接口" value={endpoint} />
-        <strong>密钥 · {http ? 'Bearer' : 'DBSPOKE_AGENT_TOKEN'}</strong>
-        <CopyField label="密钥" value={value} secret />
-        <p id="key-visibility"><CircleAlert size={16} aria-hidden="true" />关闭后无法再次查看密钥。</p>
-      </div>
-      <footer className="dialog-footer">
-        <span className="spacer" />
-        <button type="button" className="primary" aria-describedby="key-visibility" onClick={close}>
-          已保存密钥
-        </button>
-      </footer>
-    </dialog>
-  );
-}
+const writeLabel = {disabled: '禁止', confirm: '每次确认', allow: '默认允许'};
 
-// 草稿只随设置窗口保留，签发的密钥原文不进入草稿。
 export type AgentDraft = {
-  name: string;
-  expires: string;
   port?: string;
   terms?: string;
-  selected?: string;
-  useStdio?: boolean;
   newGroupName?: string;
   rename?: { id: string; original: string; name: string };
 };
 function parseTerms(text: string) {
   return [...new Set(text.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean))];
 }
-// 这里只定位连接，所有权限变更仍在连接编辑页确认。
-function ConnectionShortcut({ targets, groups, disabled, open }: {
-  targets: AgentProfile[];
-  groups: AgentGroup[];
-  disabled: boolean;
-  open: (id: string) => void;
-}) {
-  const { labels } = useContext(PreferencesContext);
-  const [filter, setFilter] = useState('');
-  const [selected, setSelected] = useState('');
-  const groupNames = new Map(groups.map(group => [group.id, group.name]));
-  const term = filter.trim().toLowerCase();
-  const options = targets.map(({ id, name, adapter, groupId }) => ({
-    id, label: [name, groupId && groupNames.get(groupId), labels[id]?.environment, adapter.id].filter(Boolean).join(' · '),
-  }));
-  const matches = options.filter(option => option.label.toLowerCase().includes(term));
-  const chosen = matches.length === 1 ? matches[0] : matches.find(option => option.id === selected);
-  return <div className="mcp-split mcp-next">
-    {targets.length > 1 && <SearchInput aria-label="筛选授权连接" placeholder="连接、分组、环境或驱动" disabled={disabled}
-      value={filter} onValueChange={text => { setFilter(text); setSelected(''); }} />}
-    <select aria-label="选择要授权的连接" value={chosen?.id ?? ''} disabled={disabled || !matches.length} onChange={e => setSelected(e.target.value)}>
-      <option value="" disabled>{matches.length ? '选择连接（' + matches.length + '）' : '没有匹配的连接'}</option>
-      {matches.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
-    </select>
-    <button type="button" className="bordered" disabled={disabled || !chosen} onClick={() => chosen && open(chosen.id)}>前往连接授权</button>
-    {chosen && <small role="status">当前目标 · <bdi>{chosen.label}</bdi></small>}
-  </div>;
-}
 
-export function AgentSettings({
-  lock,
-  draft,
-  edit,
-  goToConnection,
-}: {
-  lock: (busy: boolean) => void;
-  draft: AgentDraft;
-  edit: (value: Partial<AgentDraft>) => void;
-  goToConnection?: (connection?: string, client?: string) => Promise<void>;
+export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, currentId, selectKey, onHttp }: {
+  data: AgentData; reload: () => Promise<void>; lock: (busy: boolean) => void;
+  draft: AgentDraft; edit: (value: Partial<AgentDraft>) => void;
+  groupsOnly: boolean; currentId?: string; selectKey: (id: string) => void;
+  onHttp: (status: HttpStatus | undefined) => void;
 }) {
-  const { data, loading, error: loadError, reload } = useAgentData();
   const { labels: environments } = useContext(PreferencesContext);
   const [checked, setChecked] = useState<string[]>([]);
   const [command, setCommand] = useState('');
@@ -197,41 +80,25 @@ export function AgentSettings({
   const savedPort = String(http?.port || '');
   const port = draft.port ?? savedPort;
   const invalidPort = port !== '' && (!/^\d+$/.test(port) || Number(port) < 1024 || Number(port) > 65535);
-  const [moreOpen, setMoreOpen] = useState(!!(draft.newGroupName || draft.rename || draft.name || draft.expires || draft.terms !== undefined || draft.port !== undefined));
   const [termsOpen, setTermsOpen] = useState(draft.terms !== undefined);
   const [httpError, setHttpError] = useState('');
-  const { useStdio = false, selected } = draft;
-  const endpoint = useStdio ? command : http?.running && !http.error ? (http.endpoint ?? '') : '';
-  const [diagnosed, setDiagnosed] = useState(false);
   const [pathError, setPathError] = useState('');
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [busy, setBusy] = useState(false);
-  const { name, expires } = draft;
-  const [issued, setIssued] = useState<{ name: string; value: string; endpoint: string }>();
-  const [audit, setAudit] = useState<{ recentFailures?: string }>();
   const { newGroupName = '', rename } = draft;
   const editingGroupName = rename?.name ?? '';
   const [groupPolicies, setGroupPolicies] = useState<{
     clientId: string; snapshot: number; items: Record<string, ScopePolicySnapshot>; errors: Record<string, string>;
   }>();
   const [groupPolicyRetry, setGroupPolicyRetry] = useState(0);
-  const intent = useRef('');
   const acting = useRef(false);
-  const expired = useExpiry(data?.clients, data?.grants);
-  const current = data?.clients.find((c) => c.id === selected) ?? data?.clients[0];
+  const current = groupsOnly ? data.clients.find(c => c.id === currentId) : undefined;
   const currentGroupPolicies = groupPolicies && groupPolicies.clientId === current?.id && groupPolicies.snapshot === data?.snapshot ? groupPolicies.items : {};
   const settings = data?.policy.settings;
   const overrides = data?.profiles.filter((p) => Object.hasOwn(data.policy.settings.overrides, p.id)) ?? [];
   const selectedOverrides = overrides.filter((p) => checked.includes(p.id));
-  const denied = data?.profiles.filter((p) => data.policy.settings.ceiling === 'deny' || data.policy.settings.overrides[p.id] === 'deny').length ?? 0;
-  const activeClients = new Set(data?.clients.filter((c) => !expired(c) && !c.paused && !settings?.paused).map((c) => c.id));
-  const effective = data?.grants.filter((g) => activeClients.has(g.client) && !expired(g) && g.effective !== 'deny') ?? [];
-  const authorized = new Set(effective.map((g) => g.connection)).size;
-  const targets = data?.profiles.filter((p) => p.adapter.agentStructure) ?? [];
-  const disabled = busy || loading || !!loadError;
-  const expiry = expires ? Math.floor(new Date(expires).getTime() / 1000) : undefined;
-  const count = data?.grants.filter((g) => g.client === current?.id).length ?? 0;
+  const disabled = busy;
   useEffect(() => {
     if (!current || !data) { setGroupPolicies(undefined); return; }
     let active = true;
@@ -245,7 +112,6 @@ export function AgentSettings({
     })).then(() => { if (active) setGroupPolicies({ clientId, snapshot, items, errors }); });
     return () => { active = false; };
   }, [current?.id, data?.snapshot, groupPolicyRetry]);
-  const usable = effective.filter((g) => g.client === current?.id).length;
   async function saveGroupPolicy(groupId: string, update: ScopePolicySnapshot['settings'], followsParent: boolean, title: string) {
     if (!current) return;
     const snapshot = currentGroupPolicies[groupId] ?? await api.scopePolicy(current.id, 'group', groupId);
@@ -281,7 +147,7 @@ export function AgentSettings({
     await reload();
   }
   function productionWarning(client?: string) {
-    const ids = new Set(data?.grants.filter((g) => (!client || g.client === client) && !expired(g)).map((g) => g.connection));
+    const ids = new Set(data?.grants.filter((g) => (!client || g.client === client) && (g.expiresAt == null || g.expiresAt > Date.now()/1000)).map((g) => g.connection));
     const names = data?.profiles.filter((p) => ids.has(p.id) && isProduction(environments[p.id]?.environment)).map((p) => p.name);
     return names?.length ? `\n涉及生产环境「${names.join('」、「')}」，请核对保留的访问范围。` : '';
   }
@@ -308,12 +174,12 @@ export function AgentSettings({
       const status = await api.httpStatus(check);
       if (seq !== httpRead.current) return;
       setHttp(status);
-      setDiagnosed(check);
+      onHttp(status);
       if (check) await reload();
     } catch (error) {
       if (seq !== httpRead.current) return;
       setHttp(undefined);
-      setDiagnosed(false);
+      onHttp(undefined);
       setHttpError(String(error));
     }
   }
@@ -330,13 +196,12 @@ export function AgentSettings({
     )
       return;
     setHttpError('');
-    setDiagnosed(false);
     try {
       httpRead.current++;
       const next = await api.configureHttp(enabled, value);
       setHttp(next);
+      onHttp(next);
       if (applyPort || draft.port === String(next.port || '')) edit({ port: undefined });
-      if (enabled) edit({ useStdio: false });
       if (next.enabled === enabled && next.running === enabled && !next.external && !next.error) setFeedback(enabled ? '接口已开启' : '接口已关闭');
     } catch (e) {
       await readHttp();
@@ -344,6 +209,7 @@ export function AgentSettings({
     }
   }
   useEffect(() => {
+    if (groupsOnly) return;
     void readEndpoint();
     void readHttp();
     const refresh = () => { if (!acting.current) void readHttp(); };
@@ -367,36 +233,6 @@ export function AgentSettings({
       lock(false);
     }
   }
-  async function issue() {
-    const title = name.trim() || (data?.clients.length ? `本机密钥 ${data.clients.length + 1}` : '本机密钥');
-    intent.current ||= crypto.randomUUID();
-    const key = await api.issueAgentKey(title, intent.current, expiry);
-    intent.current = '';
-    setIssued({ name: title, value: key.token, endpoint });
-    edit({ name: '', expires: '', selected: key.id });
-    setFeedback('密钥已生成');
-    await reload();
-  }
-  async function manage(item: ClientInfo, action: 'rotate' | 'revoke' | 'pause' | 'resume') {
-    const title = { rotate: '重置密钥', revoke: '撤销密钥', pause: '暂停密钥', resume: '恢复密钥' }[action];
-    const message = {
-      rotate: `原密钥立即失效，新密钥${expires ? '有效至 ' + expires : '长期有效'}。请在客户端更新密钥。`,
-      revoke: '将永久移除此密钥及全部关联授权。',
-      pause: '暂时阻止此密钥访问，保留已授予的范围。',
-      resume: '恢复此密钥仍然保留的权限。',
-    }[action];
-    const warning = action === 'resume' || action === 'rotate' ? productionWarning(item.id) : '';
-    if (!(await confirmAction(title, `「${item.name}」关联 ${count} 个连接。${message}${warning}`, '确认' + title))) return;
-    const value = await api.manageClient(item, action, action === 'rotate' ? expiry : undefined);
-    if (value) {
-      setIssued({ name: item.name, value, endpoint });
-      edit({ expires: '' });
-    }
-    if (action === 'revoke') edit({ selected: undefined });
-    setFeedback('已完成' + title);
-    await reload();
-  }
-  const writeLabel = { disabled: '禁止', confirm: '每次确认', allow: '默认允许' };
   async function change(patch: Partial<AgentPolicy>) {
     if (!data || !settings) return;
     const next = { ...settings, ...patch };
@@ -447,7 +283,8 @@ export function AgentSettings({
     await reload();
   }
   return (
-    <section className="mcp-settings" aria-label="MCP 接入与默认权限">
+    <section className="mcp-settings" aria-label={groupsOnly ? "分组权限" : "MCP 接入与默认权限"}>
+      {!groupsOnly && <>
       <div className="mcp-line service-line">
         <div className="mcp-split">
           <div className="mcp-title">
@@ -509,104 +346,58 @@ export function AgentSettings({
             </span>
             <button disabled={busy} onClick={() => void run(() => readHttp(true))}>
               <Activity size={15} />
-              检测接入
+              检测服务
             </button>
           </div>
         )}
-        {diagnosed && http?.checked && (
-          <small role="status">
-            {loadError
-              ? '权限读取失败'
-              : !current
-                ? '暂无密钥'
-                : expired(current)
-                  ? '密钥已到期'
-                  : current.paused || settings?.paused
-                    ? '访问已暂停'
-                    : !usable
-                      ? '暂无有效授权'
-                      : '本地授权有效 ' + usable + ' 个连接'}
-          </small>
-        )}
       </div>
-      {loading && <p role="status">正在读取权限…</p>}
-      {data && settings && (
-        <>
-          <div className="mcp-line mcp-keys">
-            <div className="mcp-title">
-              <KeyRound size={16} />
-              <strong>密钥</strong>
-              {useStdio && <code>DBSPOKE_AGENT_TOKEN</code>}
-            </div>
-            {!current ? (
-              <div className="mcp-split">
-                <span className="muted">暂无密钥</span>
-                <button className="primary issue-key" disabled={disabled || !endpoint} onClick={() => void run(issue)}>
-                  <Plus size={15} />生成密钥
-                </button>
-              </div>
-            ) : (
-              <div className="mcp-split">
-                {data.clients.length > 1 ? (
-                  <select
-                    aria-label="当前密钥"
-                    value={current.id}
-                    disabled={disabled}
-                    onChange={(e) => {
-                      edit({ selected: e.target.value });
-                      setFeedback('');
-                    }}
-                  >
-                    {data.clients.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} · {c.id.slice(0, 8)}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <strong>{current.name}</strong>
-                )}
-                <span className="mcp-key-summary" role="status">
-                  {expired(current) ? '已到期' : current.paused || settings.paused ? '已暂停' : '有效'} · {usable} / {count}{' '}
-                  个连接授权有效
-                </span>
+            <div className="mcp-split">
+              <strong>本机端口</strong>
+              <div className="access-choices">
+                <input
+                  aria-label="本机端口"
+                  type="text"
+                  inputMode="numeric"
+                  aria-invalid={invalidPort}
+                  aria-describedby={invalidPort ? 'port-error' : undefined}
+                  disabled={!http || http.external}
+                  placeholder="自动"
+                  value={port}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    edit({ port: value === savedPort ? undefined : value });
+                    setHttpError('');
+                  }}
+                />
                 <button
-                  className="bordered reset-key"
-                  disabled={disabled || !endpoint}
-                  onClick={() => void run(() => manage(current, 'rotate'))}
+                  className="bordered"
+                  disabled={!http || http.external || invalidPort || (http.running && draft.port === undefined)}
+                  onClick={() => void run(() => configure(true, Number(port), true))}
                 >
-                  重置密钥
+                  {http?.running ? '应用端口' : '应用并开启'}
                 </button>
+                {draft.port !== undefined && (
+                  <button onClick={() => { edit({ port: undefined }); setHttpError(''); }}>还原端口</button>
+                )}
               </div>
-            )}
-            {current && (
-              <small>
-                {current.lastSuccess
-                  ? '最近成功调用 · ' + new Date(current.lastSuccess * 1000).toLocaleString()
-                  : '尚无成功调用记录'}
-              </small>
-            )}
-            {current && !!data.profiles.length && !loading && !loadError && (
-              <small className="mcp-policy-sources" role="status">
-                权限来源 · 全局 {current.globalDefaults} · 分组 {current.groupDefaults} · 连接独立设置 {current.connectionDefaults}
-              </small>
-            )}
-            {current?.recentFailures != null && current.recentFailures >= 3 && (
-              <p className="mcp-risk" role="status">
-                近 10 分钟有 {current.recentFailures} 次失败。<button onClick={() => setAudit({recentFailures: current.id})}>查看记录</button>
-              </p>
-            )}
-            {goToConnection && !data.profiles.length && (
-              <div className="mcp-split"><span className="muted">暂无连接</span><button className="bordered" disabled={disabled} onClick={() => void run(() => goToConnection())}><Plus size={15} />新建连接</button></div>
-            )}
-            {goToConnection && !!targets.length && current && activeClients.has(current.id) && (
-              <ConnectionShortcut key={current.id} targets={targets} groups={data.groups} disabled={disabled}
-                open={id => void run(() => goToConnection(id, current.id))} />
-            )}
-            {useStdio && (
-              <button className="mcp-back-http" onClick={() => edit({ useStdio: false })}>返回 HTTP</button>
-            )}
-          </div>
+            </div>
+            {invalidPort && <small role="alert" id="port-error" className="error">端口范围为 1024–65535</small>}
+            <details className="mcp-help">
+              <summary><ChevronRight size={16} />stdio 接入</summary>
+              {command ? (
+                <>
+                  <CopyField value={command} label="stdio 命令" />
+                  <p>密钥环境变量 <code>DBSPOKE_AGENT_TOKEN</code></p>
+                </>
+              ) : pathError ? (
+                <p role="alert" className="error">
+                  {pathError}
+                  <button onClick={() => void readEndpoint()}>重试读取命令</button>
+                </p>
+              ) : (
+                <small>读取中…</small>
+              )}
+            </details>
           <div className="mcp-line">
             <div className="mcp-split">
               <div className="mcp-title">
@@ -643,11 +434,6 @@ export function AgentSettings({
               </select>
             </div>
             {settings.write === 'allow' && <p className="mcp-risk">已设为默认允许的 SQLite 写入将跳过逐次确认。</p>}
-            {!!data.profiles.length && (
-              <small>
-                所有密钥合计 · 本地授权有效 {authorized} 个连接 · 全局强制禁止 {denied} 个 · 全局例外 {overrides.length} 个
-              </small>
-            )}
             {settings.ceiling !== 'query' && <small>全局权限上限 · {names[settings.ceiling]}</small>}
             {settings.paused && (
               <p role="status">
@@ -658,25 +444,19 @@ export function AgentSettings({
               </p>
             )}
           </div>
-        </>
-      )}
-      {(loadError || error) && (
-        <p role="alert" className="error">
-          {[error, loadError].filter(Boolean).join(' ')}{' '}
-          <button disabled={busy || loading} onClick={() => void run(reload)}>
-            重新读取
-          </button>
-        </p>
-      )}
+      </>}
+      {error && <p role="alert" className="error">{error} <button disabled={busy} onClick={() => void run(reload)}>重新读取</button></p>}
       {feedback && (
         <p className="success" role="status">
           {feedback}
         </p>
       )}
-      {data && settings && (
-        <details className="mcp-more" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
-          <summary><ChevronRight size={16} />更多选项</summary>
-          <fieldset disabled={busy}>
+      <div className="mcp-more">
+        {groupsOnly ? <fieldset disabled={busy}>
+          {data.clients.length > 0 && <label>密钥<select aria-label="分组权限密钥" value={current?.id ?? ''} onChange={e => selectKey(e.target.value)}>
+            <option disabled value="">选择密钥</option>
+            {data.clients.map(c => <option key={c.id} value={c.id}>{c.name} · {c.id.slice(0,8)}</option>)}
+          </select></label>}
             <section className="mcp-groups" aria-labelledby="mcp-groups-title">
               <h3 id="mcp-groups-title">连接分组</h3>
               {data.groups.map((group) => <div className="mcp-group-row" key={group.id}>
@@ -764,114 +544,7 @@ export function AgentSettings({
                 })}><Plus size={15} />新建分组</button>
               </div>
             </section>
-            <div className="mcp-split">
-              <strong>本机端口</strong>
-              <div className="access-choices">
-                <input
-                  aria-label="本机端口"
-                  type="text"
-                  inputMode="numeric"
-                  aria-invalid={invalidPort}
-                  aria-describedby={invalidPort ? 'port-error' : undefined}
-                  disabled={!http || http.external}
-                  placeholder="自动"
-                  value={port}
-                  onChange={(e) => {
-                    const value = e.target.value;
-                    edit({ port: value === savedPort ? undefined : value });
-                    setHttpError('');
-                  }}
-                />
-                <button
-                  className="bordered"
-                  disabled={!http || http.external || invalidPort || (http.running && draft.port === undefined)}
-                  onClick={() => void run(() => configure(true, Number(port), true))}
-                >
-                  {http?.running ? '应用端口' : '应用并开启'}
-                </button>
-                {draft.port !== undefined && (
-                  <button onClick={() => { edit({ port: undefined }); setHttpError(''); }}>还原端口</button>
-                )}
-              </div>
-            </div>
-            {invalidPort && <small role="alert" id="port-error" className="error">端口范围为 1024–65535</small>}
-            <details className="mcp-help">
-              <summary><ChevronRight size={16} />stdio 接入</summary>
-              {command ? (
-                <>
-                  <CopyField value={command} label="stdio 命令" />
-                  <p>密钥环境变量 <code>DBSPOKE_AGENT_TOKEN</code></p>
-                  <button className="bordered" aria-pressed={useStdio} onClick={() => edit({ useStdio: !useStdio })}>
-                    {useStdio ? '切回 HTTP 签发' : '使用 stdio 签发密钥'}
-                    <ChevronRight size={14} />
-                  </button>
-                </>
-              ) : pathError ? (
-                <p role="alert" className="error">
-                  {pathError}
-                  <button onClick={() => void readEndpoint()}>重试读取命令</button>
-                </p>
-              ) : (
-                <small>读取中…</small>
-              )}
-            </details>
-          </fieldset>
-          <fieldset disabled={disabled} className="mcp-management">
-            <h3>密钥管理</h3>
-            {current && (
-              <>
-                <p>
-                  {current.name} ·{' '}
-                  {current.expiresAt ? '到期 ' + new Date(current.expiresAt * 1000).toLocaleString() : '长期有效'} ·{' '}
-                  {current.lastUsed ? '最近使用 ' + new Date(current.lastUsed * 1000).toLocaleString() : '暂无访问记录'}
-                </p>
-                <div className="access-choices">
-                  <button
-                    className="pause-key"
-                    disabled={expired(current)}
-                    onClick={() => void run(() => manage(current, current.paused ? 'resume' : 'pause'))}
-                  >
-                    {current.paused ? '恢复密钥' : '暂停密钥'}
-                  </button>
-                  <button className="danger" onClick={() => void run(() => manage(current, 'revoke'))}>
-                    撤销密钥
-                  </button>
-                </div>
-              </>
-            )}
-            <label>
-              新密钥名称
-              <input
-                aria-label="新密钥名称"
-                value={name}
-                maxLength={100}
-                placeholder="本机密钥"
-                onChange={(e) => edit({ name: e.target.value })}
-              />
-            </label>
-            <label>
-              生成或重置后的有效期
-              <input type="datetime-local" value={expires} onChange={(e) => edit({ expires: e.target.value })} />
-            </label>
-            <div className="access-choices" aria-label="密钥有效期快捷选择">
-              {[1, 24, 168, 0].map((hours, i) => (
-                <button
-                  key={hours}
-                  onClick={() => {
-                    const date = new Date(Date.now() + hours * 3600000);
-                    date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
-                    edit({ expires: hours ? date.toISOString().slice(0, 16) : '' });
-                  }}
-                >
-                  {['1 小时', '1 天', '7 天', '长期有效'][i]}
-                </button>
-              ))}
-            </div>
-            {current && (
-              <button className="bordered issue-key" disabled={!endpoint} onClick={() => void run(issue)}>
-                添加密钥
-              </button>
-            )}
+        </fieldset> : <fieldset disabled={disabled} className="mcp-management">
             <label>
               所有连接的权限上限
               <select
@@ -888,6 +561,11 @@ export function AgentSettings({
                 ))}
               </select>
             </label>
+            <span className="mcp-key-summary" role="status">
+              本地授权有效 {new Set(data.grants.filter(g => g.effective !== 'deny' && !settings.paused &&
+                (g.expiresAt == null || g.expiresAt > Date.now()/1000) && data.clients.some(c => c.id === g.client && !c.paused &&
+                  (c.expiresAt == null || c.expiresAt > Date.now()/1000))).map(g => g.connection)).size} 个连接 · 全局强制禁止 {data.profiles.filter(p => settings.ceiling === 'deny' || settings.overrides[p.id] === 'deny').length} 个 · 全局例外 {overrides.length} 个
+            </span>
             <details className="mcp-help" open={termsOpen} onToggle={(e) => setTermsOpen(e.currentTarget.open)}>
               <summary><ChevronRight size={16} />批量恢复与敏感字段</summary>
               {!!overrides.length && <>
@@ -941,9 +619,6 @@ export function AgentSettings({
               <button className="pause-all" onClick={() => void run(() => change({ paused: !settings.paused }))}>
                 {settings.paused ? '恢复所有密钥' : '暂停所有密钥'}
               </button>
-              <button className="audit-open" onClick={() => setAudit({})}>
-                <History size={15} />调用记录
-              </button>
               <button
                 onClick={() =>
                   void run(async () => {
@@ -955,36 +630,8 @@ export function AgentSettings({
               </button>
             </div>
           </fieldset>
-        </details>
-      )}
-      {audit && data && (
-        <AgentAuditDialog
-          clients={data.clients}
-          grants={data.grants}
-          profiles={data.profiles}
-          recentFailures={audit.recentFailures}
-          close={() => setAudit(undefined)}
-        />
-      )}
-      {issued && (
-        <NewKey
-          name={issued.name}
-          value={issued.value}
-          endpoint={issued.endpoint}
-          close={() => {
-            setIssued(undefined);
-            requestAnimationFrame(() => {
-              // 关闭后用户可能已开始筛选，仅在焦点丢失时恢复。
-              if (document.activeElement && document.activeElement !== document.body) return;
-              document
-                .querySelector<HTMLButtonElement>(
-                  '.mcp-settings .reset-key:enabled, .mcp-settings [role=alert] button:enabled'
-                )
-                ?.focus();
-            });
-          }}
-        />
-      )}
+        }
+      </div>
     </section>
   );
 }

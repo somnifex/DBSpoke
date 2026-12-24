@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react';
-import { ChevronRight, History, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Database, Eye, History, KeyRound, PenLine, X } from 'lucide-react';
 import { AgentAuditDialog } from './AgentAuditDialog';
 import { SearchInput } from './SearchInput';
 import { isImeKey } from './ime';
@@ -37,7 +37,6 @@ import {
   differences,
   fieldCount,
   indexDirectory,
-  isHighRisk,
   limitMessage,
   objectKey,
   objectLabel,
@@ -47,6 +46,11 @@ import {
   type Columns,
 } from './agentScope';
 import './agent.css';
+
+/** Agent 权限编辑器只需要连接身份和用于配对的版本，不暴露连接凭据。 */
+export type AgentTarget = Pick<Profile, 'id' | 'name' | 'sqlRevision' | 'searchRevision' | 'redisRevision'> & {
+  revision?: string;
+};
 
 function nameConfirmation(driver: Adapter['id']) {
   if (driver === 'meilisearch')
@@ -101,29 +105,46 @@ function scopeText(scope: AgentObjectGrant[]) {
 
 export function AgentDialog({
   target,
+  connections,
   close,
   environment,
   initialClient,
   preferences,
   goToKeys,
+  onConnection,
+  onApplied,
 }: {
   environment?: string;
   initialClient?: string;
   preferences: ReturnType<typeof usePreferences>;
   goToKeys: () => void;
-  target: Profile;
+  target: AgentTarget;
+  connections?: AgentProfile[];
+  onConnection?: (id: string) => void;
+  onApplied?: (message: string) => void;
   close: () => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const { data, error: loadError, loading, reload } = useAgentData();
+  const [showConnections, setShowConnections] = useState(false);
+  const multiple = !!onConnection && !!connections && connections.length > 1;
+  const back = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!multiple || !matchMedia('(max-width: 760px)').matches) return;
+    if (showConnections) dialog.current?.querySelector<HTMLButtonElement>('.agent-connections [aria-current]')?.focus();
+    else back.current?.focus();
+  }, [showConnections, multiple]);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [audit, setAudit] = useState(false);
-  const [key, setKey] = useState(initialClient ?? '');
+  const [selectedKey, setKey] = useState('');
+  const key = initialClient ?? selectedKey;
+  const [pendingBatch, setPendingBatch] = useState(false);
   const running = useRef(false);
-  const revision = target.sqlRevision ?? target.searchRevision ?? target.redisRevision;
+  const revision = target.revision ?? target.sqlRevision ?? target.searchRevision ?? target.redisRevision
+    ?? connections?.find(item => item.id === target.id)?.revision;
   const profile = data?.profiles.find((p) => p.id === target.id && p.revision === revision);
   const current = key ? data?.clients.find((c) => c.id === key) : data?.clients[0];
   useEffect(() => {
@@ -159,9 +180,22 @@ export function AgentDialog({
   async function saved(message: string) {
     setDirty(false);
     setNotice(message);
+    onApplied?.(message);
     await reload();
   }
   const blocked = busy || loading || !!loadError;
+  const switchingBlocked = busy || loading || pendingBatch;
+  function switchTo(id: string) {
+    if (id === target.id) {
+      setShowConnections(false);
+      return;
+    }
+    void perform(async () => {
+      onConnection?.(id);
+      setDirty(false);
+      setShowConnections(false);
+    }, true);
+  }
   const feedback = (
     <div className="connection-feedback">
       {notice && !error && (
@@ -199,7 +233,22 @@ export function AgentDialog({
       }}
     >
       <header className="dialog-header">
-        <h2 id="agent-heading" title={target.name}>MCP 权限 · <bdi>{target.name}</bdi></h2>
+        <h2 id="agent-heading" title={target.name}><Database size={15} aria-hidden="true" /> <bdi>{target.name}</bdi></h2>
+        <div className="agent-context">
+          <KeyRound size={15} aria-hidden="true" />
+          {initialClient || !data || data.clients.length <= 1 ? (
+            <bdi title={current ? `${current.name} · ${current.id.slice(0, 8)}` : key}>{current?.name ?? (loading ? key || '读取密钥…' : key ? '原密钥不可用' : '暂无密钥')}</bdi>
+          ) : (
+            <select aria-label="授权密钥" value={current?.id ?? ''} disabled={switchingBlocked}
+              onChange={(event) => {
+                const id = event.target.value;
+                void perform(async () => { setKey(id); setDirty(false); }, true);
+              }}>
+              {!current && <option value="" disabled>请选择密钥</option>}
+              {data.clients.map((client) => <option key={client.id} value={client.id}>{client.name} · {client.id.slice(0, 8)}</option>)}
+            </select>
+          )}
+        </div>
         {environment && (
           <span className="access-environment" title={environment} data-production={isProduction(environment)}>
             {environment}
@@ -212,47 +261,60 @@ export function AgentDialog({
           <X size={16} />
         </button>
       </header>
-      {data && profile ? (
-        <ConnectionEditor
-          key={JSON.stringify([profile.id, profile.revision, data.snapshot, current?.id])}
-          profile={profile}
-          data={data}
-          client={current}
-          environment={environment}
-          preferences={preferences}
-          goToKeys={() => void perform(async () => goToKeys(), true)}
-          blocked={blocked}
-          dirty={setDirty}
-          perform={perform}
-          saved={saved}
-          switchKey={(id) =>
-            void perform(async () => {
-              setKey(id);
-              setDirty(false);
-            }, true)
-          }
-          feedback={feedback}
-          dismiss={dismiss}
-        />
-      ) : (
-        <>
-          {loading ? (
-            <p className="dialog-fields" role="status">
-              正在读取 MCP 权限…
-            </p>
+      <div className="agent-workspace" data-multiple={multiple} data-connections={showConnections}>
+        {multiple && (
+          <nav className="agent-connections" aria-label="已选连接">
+            <strong>连接 · {connections.length}</strong>
+            {connections.map((connection) => (
+              <button type="button" key={connection.id} disabled={switchingBlocked}
+                aria-current={connection.id === target.id || undefined} onClick={() => switchTo(connection.id)}>
+                <Database size={15} aria-hidden="true" />
+                <span title={connection.name}>{connection.name}</span>
+              </button>
+            ))}
+          </nav>
+        )}
+        <div className="agent-editor">
+          {multiple && <button ref={back} type="button" className="agent-back" disabled={switchingBlocked}
+            onClick={() => setShowConnections(true)}><ArrowLeft size={15} />返回连接</button>}
+          {data && profile ? (
+            <ConnectionEditor
+              key={JSON.stringify([profile.id, profile.revision, data.snapshot, current?.id])}
+              profile={profile}
+              data={data}
+              client={current}
+              environment={environment}
+              preferences={preferences}
+              goToKeys={() => void perform(async () => goToKeys(), true)}
+              blocked={blocked}
+              dirty={setDirty}
+              perform={perform}
+              saved={saved}
+              batchRunning={setPendingBatch}
+              feedback={feedback}
+              dismiss={dismiss}
+            />
           ) : (
-            !loadError && (
-              <p className="dialog-fields error" role="alert">
-                原连接已变更或不可用。请返回核对连接，再重新设置权限。
-              </p>
-            )
+            <>
+              {loading ? (
+                <p className="dialog-fields" role="status">
+                  正在读取 MCP 权限…
+                </p>
+              ) : (
+                !loadError && (
+                  <p className="dialog-fields error" role="alert">
+                    原连接已变更或不可用。请返回核对连接，再重新设置权限。
+                  </p>
+                )
+              )}
+              {feedback}
+              {!loading && <footer className="dialog-footer">
+                <button type="button" disabled={busy} onClick={dismiss}>返回连接</button>
+              </footer>}
+            </>
           )}
-          {feedback}
-          {!loading && <footer className="dialog-footer">
-            <button type="button" disabled={busy} onClick={dismiss}>返回连接</button>
-          </footer>}
-        </>
-      )}
+        </div>
+      </div>
       {audit && data && (
         <AgentAuditDialog
           profiles={data.profiles}
@@ -275,7 +337,7 @@ function ConnectionEditor({
   goToKeys,
   blocked: parentBlocked,
   dirty,
-  switchKey,
+  batchRunning,
   perform,
   saved,
   feedback,
@@ -289,7 +351,7 @@ function ConnectionEditor({
   client?: ClientInfo;
   blocked: boolean;
   dirty: (changed: boolean) => void;
-  switchKey: (id: string) => void;
+  batchRunning: (pending: boolean) => void;
   perform: (action: () => Promise<void>) => Promise<void>;
   saved: (message: string) => Promise<void>;
   feedback: React.ReactNode;
@@ -339,7 +401,6 @@ function ConnectionEditor({
   };
   const existing = data.grants.find((g) => g.connection === id && g.client === client?.id);
   const original = useMemo(() => existing?.objects ?? [], [existing]);
-  const [readNewFields, setReadNewFields] = useState(false);
   const [scope, setScope] = useState(original);
   const [writeGrants, setWriteGrants] = useState<AgentWriteGrant[]>(() => existing?.writeGrants ?? []);
   const [byName, setByName] = useState(false);
@@ -348,12 +409,16 @@ function ConnectionEditor({
   const [exactName, setExactName] = useState('');
   const [catalog, setCatalog] = useState<Columns>(() => new Map());
   const [writeMetadata, setWriteMetadata] = useState<Map<string, WriteMetadata>>(() => new Map());
-  const [marked, setMarked] = useState(new Set<string>());
+  const [tab, setTab] = useState<'read' | 'write'>('read');
   const [fieldFilter, setFieldFilter] = useState('');
   const [onlySavedFields, setOnlySavedFields] = useState(false);
   const [exclude, setExclude] = useState('');
   const [batchNote, setBatchNote] = useState('');
   const [progress, setProgress] = useState('');
+  useLayoutEffect(() => {
+    batchRunning(!!progress);
+    return () => batchRunning(false);
+  }, [batchRunning, progress]);
   const [pane, setPane] = useState<'objects' | 'fields'>('objects');
   const fieldHeading = useRef<HTMLElement>(null);
   // 单栏切换会隐藏刚才的对象按钮。字段加载完成时不再移动焦点。
@@ -415,7 +480,7 @@ function ConnectionEditor({
   const selected = directory.byKey.get(object);
   const selectedScope = scope.find((o) => objectKey(o) === object);
   const selectedWrite = writeGrants.find((grant) => grant.object === selected?.name);
-  const writesEnabled = allowQuery && writePolicy !== 'disabled' && globalSettings.write !== 'disabled';
+  const writesEnabled = adapter.id === 'sqlite' && allowQuery && writePolicy !== 'disabled' && globalSettings.write !== 'disabled';
   const metadata = selected && writeMetadata.get(selected.name);
   const writeColumns = metadata?.columns ?? [];
   // 编辑器按连接、目标版本、快照和 Key 重建。优先读取当前表，其余写入草稿逐表核对。
@@ -440,12 +505,12 @@ function ConnectionEditor({
   const meili = adapter.id === 'meilisearch';
   const structureOnly = meili && fields.some(structureOnlyField);
   const queryable = !!selected && canRead(selected) && !structureOnly;
-  const picked = useMemo(
-    () => marked.size ? directory.items.filter((item) => marked.has(item.key)).map((item) => item.object) : [],
-    [directory, marked]
-  );
+  const picked = useMemo(() => scope.flatMap(entry => {
+    const item = directory.byKey.get(objectKey(entry));
+    return item ? [item] : [];
+  }), [directory, scope]);
   const disabledRead = !adapter.agentQuery || !adapter.agentStructure || globalSettings.ceiling !== 'query';
-  const fieldQuery = selectedScope?.query ?? !!(readNewFields && allowQuery && queryable);
+  const fieldQuery = selectedScope?.query ?? (allowQuery && queryable);
   const targetRevision = exactKind ? profile.revision : catalogRevision;
   const missing = useMemo(() => {
     return new Set(scope.filter((o) => {
@@ -510,8 +575,8 @@ function ConnectionEditor({
           (!needsName || byName) &&
           (allowQuery || !scope.some((o) => o.query))
         )
-      : policyChanged);
-  const hasDraft = policyChanged || grantScopeChanged || writeGrantChanged || constraintChanged || !!exactName || byName || !!marked.size;
+      : policyChanged && !!client && !expired(client));
+  const hasDraft = policyChanged || grantScopeChanged || writeGrantChanged || constraintChanged || !!exactName || byName;
   useEffect(() => dirty(!!scopePolicy && hasDraft), [scopePolicy, hasDraft, dirty]);
 
   useEffect(() => {
@@ -622,7 +687,7 @@ function ConnectionEditor({
     if (!items.length || progress || fieldBusy || blocked) return;
     setLimitError('');
     setBatchNote('');
-    if ((action === 'query' || action === 'structure') && new Set([...scope, ...items].map(objectKey)).size > 100) {
+    if ((action === 'select' || action === 'selectQuery' || action === 'query' || action === 'structure') && new Set([...scope, ...items].map(objectKey)).size > 100) {
       setLimitError(limitMessage);
       return;
     }
@@ -644,6 +709,8 @@ function ConnectionEditor({
         const part = required.slice(i, i + step);
         const fields = await readFields(part, scanId);
         if (sequence !== request.current) return;
+        if (fields.length !== part.length || fields.some(value => !Array.isArray(value)))
+          throw Error('字段目录不完整，请重新读取。');
         part.forEach((item, index) => cache.set(objectKey(item), fields[index]));
         if (i % 40 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
         if (sequence !== request.current) return;
@@ -653,17 +720,16 @@ function ConnectionEditor({
         return;
       }
       const result = changeScope(scope, items, cache, action, meili, exclude, terms);
-      const removed = action === 'exclude' ? fieldCount(scope) - fieldCount(result.scope) : undefined;
+      const removed = action === 'exclude' || action === 'sensitive' ? fieldCount(scope) - fieldCount(result.scope) : undefined;
       if (removed === 0) {
         setLimitError('所选对象的草稿中没有匹配字段。');
         return;
       }
       changeReadScope(result.scope);
       setByName(false);
-      if (action === 'query' && level !== 'query') { setAccess('query'); setCeiling(globalSettings.ceiling); }
       setBatchNote(
         removed ? '已从草稿排除 ' + removed + ' 个字段' :
-        `已处理 ${items.length} 个对象${result.excluded ? '，排除 ' + result.excluded + ' 个高风险字段' : ''}。预览并应用后生效。`
+        result.excluded ? `已跳过 ${result.excluded} 个敏感字段，可单独勾选。` : ''
       );
     } catch (error) {
       if (sequence === request.current) setLimitError(String(error).replace(/^Error: /, ''));
@@ -715,7 +781,7 @@ function ConnectionEditor({
   }
   function choose(next: Access | null, read = false) {
     setAccess(next);
-    if (next !== null) {
+    if (next === 'deny') {
       setWritePolicy('disabled');
       setWriteGrants([]);
     }
@@ -726,15 +792,15 @@ function ConnectionEditor({
     if (next !== null) setCeiling(globalSettings.ceiling);
     setByName(false);
     setLimitError('');
-    setReadNewFields(read);
+    setTab('read');
     setBatchNote('');
     if (read && selected && queryable && !reason && fields.length && !selectedScope?.query) {
       selectFields('read');
-    } else if ((next ?? parentSettings.defaultAccess) === 'structure' || globalSettings.ceiling === 'structure') {
+    } else if ((next ?? parentSettings.defaultAccess) === 'structure' || globalSettings.ceiling === 'structure' || (next === null && parentSettings.ceiling === 'structure')) {
       changeReadScope(scope.map((o) => ({ ...o, query: false })));
     }
   }
-  function selectFields(action: 'all' | 'invert' | 'clear' | 'read' | 'sensitive') {
+  function selectFields(action: 'all' | 'clear' | 'read' | 'sensitive') {
     const next = new Set(fields);
     let high = 0;
     const read = action === 'read' || fieldQuery;
@@ -743,12 +809,11 @@ function ConnectionEditor({
         const name = column.name;
         if (
           action === 'clear' ||
-          (action === 'invert' && next.has(name)) ||
           (action === 'sensitive' && risk(name, column.comment, terms))
         )
           next.delete(name);
         else if (action !== 'sensitive' && !(read && meili && structureOnlyField(name))) {
-          if (isHighRisk(column, terms)) high++;
+          if (risk(name, column.comment, terms)) high++;
           else next.add(name);
         }
       }
@@ -757,19 +822,19 @@ function ConnectionEditor({
         setLimitError('字段未加载或已变化，请核对后重试。');
         return;
       }
-      for (const column of columns) if (isHighRisk(column, terms) && next.delete(column.name)) high++;
+      for (const column of columns) if (risk(column.name, column.comment, terms) && next.delete(column.name)) high++;
     }
     if (next.size > 100) {
       setLimitError(limitMessage);
       return;
     }
     if (action === 'read' && !next.size) {
-      setLimitError('没有可批量只读的字段，请手动勾选。');
+      setLimitError('没有可批量查询的字段，请手动勾选。');
       return;
     }
     if (action === 'read' && level !== 'query') { setAccess('query'); setCeiling(globalSettings.ceiling); }
     updateScope([...next], read);
-    if (high) setBatchNote(`已跳过 ${high} 个高风险字段。可核对后单独勾选。`);
+    if (high) setBatchNote(`已跳过 ${high} 个敏感字段，可单独勾选。`);
   }
   const nextScope = level === 'deny' ? [] : scope;
   const listedScope = level === 'deny' ? original : scope;
@@ -812,7 +877,7 @@ function ConnectionEditor({
         ? `${target}将失去记录读取权限。`
         : '';
     const lines = [
-      `${production ? '生产环境 · ' : ''}${target} · ${access === null ? '跟随上级' : '独立设置'} · ${names[level]}`,
+      `${production ? '生产环境 · ' : ''}${target} · ${client.id.slice(0, 8)} · ${access === null ? '跟随上级' : '独立设置'} · ${names[level]}`,
     ];
     if (policyChanged) lines.push(`Agent 写入策略 · ${writePolicy === 'disabled' ? '禁止' : writePolicy === 'confirm' ? '每次确认' : '默认允许'}。全局设置仍限制最高权限。`);
     if (changes) lines.push(`${changes}收回的权限需要重新授予。`);
@@ -854,6 +919,8 @@ function ConnectionEditor({
         '启用默认允许', [{ title: '免确认写入范围', text: writeScopeText(nextWrites), expanded: true }]);
       if (!confirmed) return;
     }
+    if (expired(client) || (pair && grantExpiresAt != null && expired({ expiresAt: grantExpiresAt })))
+      throw Error('密钥或授权已到期，请核对有效期后重新预览。');
     if (pair && client) {
       await api.pairAgent(client.name, id, scope, needsName && byName, targetRevision, {
         client: client.id,
@@ -906,35 +973,26 @@ function ConnectionEditor({
           if (!isImeKey(e.nativeEvent) && e.key === 'Enter' && e.target instanceof HTMLInputElement) e.preventDefault();
         }}
       >
+        <div className="agent-primary">
         <div className="mcp-split rules-row">
-          <strong>连接规则</strong>
-          <div className="access-choices" role="group" aria-label="连接规则">
-            <button type="button" data-rule="follow" aria-pressed={access === null} onClick={() => choose(null)}>
-              跟随上级
+          <div className="agent-mode" role="group" aria-label="权限类型">
+            <button type="button" aria-pressed={tab === 'read'} onClick={() => setTab('read')}>
+              <Eye size={15} />读取
             </button>
-            <button
-              type="button"
-              data-rule="copy"
-              title="复制当前上级配置，以后独立设置"
-              onClick={() => {
-                choose(null);
-                setAccess(parentSettings.defaultAccess);
-                setCeiling(parentSettings.ceiling);
-                setWritePolicy(parentSettings.write);
-              }}
-            >
-              代入默认
-            </button>
+            {adapter.id === 'sqlite' && <button type="button" aria-pressed={tab === 'write'} disabled={!canEdit}
+              onClick={() => setTab('write')}><PenLine size={15} />写入{nextWrites.length > 0 && ` · ${nextWrites.length}`}</button>}
+          </div>
+          <div className="access-choices" role="group" aria-label="读取权限" hidden={tab !== 'read'}>
             {levels.map((value) => (
               <button
                 key={value}
                 type="button"
                 data-rule={value}
-                aria-pressed={access === value}
+                aria-pressed={level === value}
                 disabled={
                   value === 'query'
                     ? disabledRead
-                    : value === 'structure' && (!adapter.agentStructure || settings.ceiling === 'deny')
+                    : value === 'structure' && (!adapter.agentStructure || globalSettings.ceiling === 'deny')
                 }
                 onClick={() => choose(value, value === 'query')}
               >
@@ -942,42 +1000,17 @@ function ConnectionEditor({
               </button>
             ))}
           </div>
-          <span className="muted">{parentScopeName} · {names[parentSettings.defaultAccess]}{parentSettings.ceiling !== 'query' ? ` · 上限 ${names[parentSettings.ceiling]}` : ''}</span>
-        </div>
-        <div className="agent-note">
-          <p>
-            {access === null ? `跟随${parentScopeName}` : '独立设置'}
-            {' · 有效上限 ' + names[settings.ceiling]}
-          </p>
-          {level === 'deny' ? (
-            <p className="error">将撤销此密钥的连接授权，恢复访问后需重新授权。</p>
-          ) : (
-            adapter.agentStructure && !adapter.agentQuery && <p>仅支持查看结构</p>
-          )}
-        </div>
-        <div className="mcp-split scope-heading">
-          <strong>授权范围</strong>
           <span className="access-level" title="数据库账号及对象状态将在调用时复核">
             {existing
               ? `当前权限 · ${names[savedLevel] ?? '待核对'} · ${original.length} 个对象 · ${fieldCount(original)} 个字段`
               : '尚未授权'}
           </span>
-          {data.clients.length > 1 || (!client && data.clients.length > 0) ? (
-            <select aria-label="授权密钥" value={client?.id ?? ''} onChange={(e) => switchKey(e.target.value)}>
-              {!client && <option value="" disabled>请选择密钥</option>}
-              {data.clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} · {c.id.slice(0, 8)}
-                </option>
-              ))}
-            </select>
-          ) : (
-            client && <span className="muted">密钥 · {client.name}</span>
-          )}
         </div>
+        {existing && level === 'deny' && policyChanged && <p className="error">将撤销此密钥的连接授权，恢复访问后需重新授权。</p>}
+        {adapter.agentStructure && !adapter.agentQuery && <p>仅支持查看结构</p>}
         {(reason || existing?.restriction) && <p role="status">{reason || existing?.restriction}</p>}
         {adapter.agentStructure && (!data.clients.length || settings.paused || (client && (client.paused || expired(client)))) &&
-          <button type="button" className="bordered manage-keys" onClick={goToKeys}>{data.clients.length ? '管理密钥与服务' : '前往生成密钥'}</button>}
+          <button type="button" className="bordered manage-keys" onClick={goToKeys}>{data.clients.length ? '管理密钥' : '前往创建密钥'}</button>}
         {canEdit && !!missing.size && <p role="alert" className="mcp-risk">有 {missing.size} 个对象或字段不可用，请移除失效项或撤销授权。</p>}
         {missingFile && <p className="error">已失效。旧授权未绑定数据库文件，须重新配对。</p>}
         {missingName && (
@@ -986,8 +1019,8 @@ function ConnectionEditor({
           </p>
         )}
         {canEdit && adapter.id === 'sqlite' && (
-          <section className="agent-write-policy" aria-label="本连接 Agent 写入策略">
-            <div><strong>本连接 Agent 写入</strong><span>SQLite 普通表 · 单行操作</span></div>
+          <section className="agent-write-policy" hidden={tab !== 'write'} aria-label="本连接 Agent 写入策略">
+            <span>SQLite 普通表 · 单行操作</span>
             <label>写入确认方式
               <select aria-label="本连接写入确认方式" value={writePolicy} disabled={blocked || globalSettings.write === 'disabled'} onChange={(event) => {
                 if (access === null) {
@@ -996,6 +1029,7 @@ function ConnectionEditor({
                 }
                 setByName(false);
                 setWritePolicy(event.target.value as AgentPolicy['write']);
+                if (event.target.value === 'disabled') setWriteGrants([]);
               }}>
                 <option value="disabled">禁止 Agent 写入</option>
                 <option value="confirm">每次写入前确认</option>
@@ -1005,9 +1039,10 @@ function ConnectionEditor({
             {globalSettings.write === 'disabled' ? <span>全局已禁止写入</span> : writePolicy === 'allow' && (
               <span className="error">已授权动作免逐次确认</span>
             )}
-            {incompleteWrite && <p role="status" className="error">{incompleteWrite}</p>}
+            {!allowQuery && <p>请先在读取中允许查询。</p>}
           </section>
         )}
+        {incompleteWrite && <p role="status" className="error">{incompleteWrite}</p>}
         {canEdit && (
           <>
             {exactKind && (
@@ -1060,10 +1095,10 @@ function ConnectionEditor({
             )}
             <div className="access-tabs access-choices">
               <button type="button" aria-pressed={pane === 'objects'} onClick={() => setPane('objects')}>
-                对象
+                {pane === 'fields' && <ArrowLeft size={14} />}对象
               </button>
               <button type="button" aria-pressed={pane === 'fields'} disabled={!selected} onClick={() => setPane('fields')}>
-                字段{selected ? ' · ' + fields.length : ''}
+                {tab === 'write' ? '写入动作' : '字段'}{selected ? ' · ' + fields.length : ''}
               </button>
             </div>
             <div className="access-panes" data-pane={pane}>
@@ -1074,15 +1109,16 @@ function ConnectionEditor({
                 changed={changedObjects}
                 current={object}
                 catalog={catalog}
-                marked={marked}
-                setMarked={setMarked}
+                meili={meili}
+                readOnly={tab === 'write'}
+                toggle={(items, state) => void batch(items, state === 'none' ? (allowQuery ? 'selectQuery' : 'select') : 'remove')}
                 loading={catalogBusy || fieldBusy}
                 open={selectObject}
                 onSearchAll={(items) => void batch(items)}
               />
               <section className="agent-fields" aria-label="字段权限">
                 {!selected ? (
-                  <div className="access-empty">未选择对象</div>
+                  <div className="access-empty">{tab === 'write' ? '选择已允许查询的表' : '选择对象以查看字段'}</div>
                 ) : (
                   <>
                     <div className="mcp-split field-heading">
@@ -1099,7 +1135,7 @@ function ConnectionEditor({
                         </button>
                       </div>
                     )}
-                    {!!columns.length && (
+                    {!!columns.length && tab === 'read' && (
                       <>
                         <div className="field-tools">
                           <SearchInput
@@ -1110,9 +1146,6 @@ function ConnectionEditor({
                           />
                           <button type="button" data-fields="all" onClick={() => selectFields('all')}>
                             {filtered ? '全选匹配' : '全选'}
-                          </button>
-                          <button type="button" onClick={() => selectFields('invert')}>
-                            反选
                           </button>
                           <button type="button" data-fields="clear" onClick={() => selectFields('clear')}>
                             {filtered ? '清空匹配' : '清空'}
@@ -1142,19 +1175,23 @@ function ConnectionEditor({
                               checked={!!selectedScope?.query}
                               onChange={(e) => updateScope(fields, e.target.checked)}
                             />
-                            允许结构化只读查询
+                            查询所选字段
                           </label>
                           <button
                             className="bordered"
                             type="button"
                             data-fields="read"
                             disabled={disabledRead || !queryable || !!selectedScope?.query}
+                            hidden={!!fields.length && allowQuery}
                             onClick={() => selectFields('read')}
                           >
-                            {fields.length ? '所选字段只读' : filtered ? '匹配字段只读' : '全选并只读'}
+                            {fields.length ? '允许查询' : filtered ? '查询匹配字段' : '全选并查询'}
                           </button>
                         </div>
-                        {adapter.id === 'sqlite' && selectedScope?.query && <div className="write-actions" role="group" aria-label={objectLabel(selected) + ' Agent 写入授权'}>
+                      </>
+                    )}
+                    {tab === 'write' && !selectedScope?.query && <p>请先允许查询此表的字段。</p>}
+                    {tab === 'write' && adapter.id === 'sqlite' && selectedScope?.query && <div className="write-actions" role="group" aria-label={objectLabel(selected) + ' Agent 写入授权'}>
                           <strong>Agent 写入动作</strong>
                           {(['insert','update','delete'] as const).map((action) => {
                             const grant = selectedWrite;
@@ -1193,9 +1230,7 @@ function ConnectionEditor({
                               return next;
                             });
                           }}>重新读取表结构</button>}
-                        </div>}
-                      </>
-                    )}
+                    </div>}
                     {!columns.length && !fieldBusy && !fieldError && !pausedRead && <p>此对象没有可授权字段。</p>}
                     {meili && (
                       <p>查询仅支持顶层字段。对象或数组会返回完整 JSON。{structureOnly && '请先取消勾选仅结构字段。'}</p>
@@ -1204,39 +1239,18 @@ function ConnectionEditor({
                 )}
               </section>
             </div>
-            {!!picked.length && (
-              <div className="batch-tools">
-                <strong>批量设置 · {picked.length} 个对象</strong>
-                <button
-                  type="button"
-                  className="bordered"
-                  disabled={disabledRead || fieldBusy}
-                  onClick={() => void batch(picked, 'query')}
-                >
-                  所选对象只读
-                </button>
-                <button type="button" disabled={fieldBusy} onClick={() => void batch(picked, 'structure')}>
-                  所选仅结构
-                </button>
-                <button type="button" disabled={fieldBusy} onClick={() => void batch(picked, 'sensitive')}>
-                  排除敏感字段
-                </button>
-                <button type="button" disabled={fieldBusy} className="danger" onClick={() => void batch(picked, 'remove')}>
-                  移除所选授权
-                </button>
-                <textarea
-                  rows={2}
-                  spellCheck={false}
-                  aria-label="跨表排除字段名"
-                  placeholder="字段名，逗号或换行分隔"
-                  value={exclude}
-                  onChange={(e) => setExclude(e.target.value)}
-                />
-                <button type="button" disabled={fieldBusy || !exclude.trim()} onClick={() => void batch(picked, 'exclude')}>
-                  跨表排除
-                </button>
-                <small>只读默认排除高风险字段</small>
-              </div>
+            {tab === 'read' && !!picked.length && (
+              <details className="agent-exclude">
+                <summary><ChevronRight size={16} />批量调整 · {picked.length} 个已选对象</summary>
+                <div className="batch-tools">
+                  <button type="button" disabled={!allowQuery || fieldBusy} onClick={() => void batch(picked, 'query')}>查询所选字段</button>
+                  <button type="button" disabled={fieldBusy} onClick={() => void batch(picked, 'structure')}>仅查看结构</button>
+                  <button type="button" disabled={fieldBusy} onClick={() => void batch(picked, 'sensitive')}>排除敏感字段</button>
+                  <textarea rows={2} spellCheck={false} aria-label="跨表排除字段名" placeholder="字段名，逗号或换行分隔"
+                    value={exclude} onChange={(event) => setExclude(event.target.value)} />
+                  <button type="button" disabled={fieldBusy || !exclude.trim()} onClick={() => void batch(picked, 'exclude')}>跨表排除</button>
+                </div>
+              </details>
             )}
             {adapter.id === 'kwdb' && <p>时序库仅支持结构授权</p>}
             {adapter.id === 'duckdb' && <p>替换数据库文件后须重新配对。</p>}
@@ -1292,69 +1306,6 @@ function ConnectionEditor({
             </ul>
           </details>
         )}
-        {canEdit && (
-          <details className="grant-limits" open={grantExpired || undefined}>
-            <summary>
-              <ChevronRight size={16} />授权模板与限制 · {until ? until.replace('T', ' ') : '跟随密钥有效期'} · 每页 {rows || '—'} 行 / {kib || '—'} KiB · {seconds || '—'} 秒
-            </summary>
-            <div className="access-choices">
-              <button type="button" onClick={() => applyTemplate(3600, 10)}>
-                临时排查 · 1 小时 / 10 行
-              </button>
-              <button type="button" onClick={() => applyTemplate(86400, 50)}>
-                单日分析 · 1 天 / 50 行
-              </button>
-              <button type="button" onClick={() => applyTemplate(604800, 100)}>
-                一周报表 · 7 天 / 100 行
-              </button>
-            </div>
-            <div className="grant-controls">
-              <label>
-                授权到期时间
-                <input
-                  aria-label="本连接到期时间"
-                  type="datetime-local"
-                  step="1"
-                  value={until}
-                  onChange={(e) => {
-                    manual.current.until = Date.parse(e.target.value) / 1000;
-                    setUntil(e.target.value);
-                    setByName(false);
-                  }}
-                />
-              </label>
-              <button
-                type="button"
-                onClick={() => {
-                  manual.current.until = undefined;
-                  setUntil('');
-                  setByName(false);
-                }}
-              >
-                跟随密钥
-              </button>
-              <label>
-                每页最多返回行数
-                <input
-                  type="number"
-                  min="1"
-                  max="100"
-                  aria-invalid={invalidLimit}
-                  value={rows}
-                  onChange={(e) => editLimit('rows', e.target)}
-                />
-              </label>
-              <label>每页数据量（KiB）
-                <input type="number" min="1" max="256" value={kib} aria-invalid={invalidBytes} onChange={(e) => editLimit('kib', e.target)}/>
-              </label>
-              <label>读取超时（秒）
-                <input type="number" min="1" max="30" value={seconds} aria-invalid={invalidTimeout} onChange={(e) => editLimit('seconds', e.target)}/>
-              </label>
-            </div>
-            {preferences && <GrantTemplates preferences={preferences} apply={applyTemplate} expiresAt={grantExpiresAt}
-              limits={{pageLimit, pageKib, timeoutSeconds}} invalid={invalidLimit || invalidDate || invalidBytes || invalidTimeout}/>}
-          </details>
-        )}
         {canEdit && (invalidLimit || invalidDate || invalidBytes || invalidTimeout) && (
           <p role="alert" className="error">
             {invalidLimit ? '每页行数应为 1 至 100 的整数。' : invalidBytes ? '每页数据量应为 1 至 256 KiB 的整数。' : invalidTimeout ? '读取超时应为 1 至 30 秒的整数。' : '授权时间已过，请设置未来的到期时间或选择跟随密钥。'}
@@ -1378,9 +1329,50 @@ function ConnectionEditor({
             {nameConfirmation(adapter.id)}
           </label>
         )}
-        {canEdit && !scope.length && (
-          <p>{existing ? '移除全部对象需撤销该密钥的授权。' : '未选择字段，仅保存连接规则。'}</p>
-        )}
+        {canEdit && !scope.length && existing && <p>移除全部对象需撤销该密钥的授权。</p>}
+        </div>
+        <div className="grant-settings" aria-label="高级设置">
+          <details className="grant-limits" open={grantExpired || undefined}>
+            <summary><ChevronRight size={16} />高级设置</summary>
+            <div className="mcp-split agent-source">
+              <strong>权限来源</strong>
+              <span>{access === null ? `跟随${parentScopeName}` : '独立设置'} · 有效上限 {names[settings.ceiling]}</span>
+              <span>{parentScopeName} · {names[parentSettings.defaultAccess]} · 上限 {names[parentSettings.ceiling]}</span>
+              <div className="access-choices">
+                <button type="button" data-rule="follow" aria-pressed={access === null} onClick={() => choose(null)}>跟随上级</button>
+                <button type="button" data-rule="copy" title="复制当前上级配置，以后独立设置" onClick={() => {
+                  choose(null);
+                  setAccess(parentSettings.defaultAccess);
+                }}>代入默认</button>
+              </div>
+            </div>
+            {canEdit && <div className="agent-limits">
+            <strong>期限与限制</strong>
+            <div className="access-choices">
+              <button type="button" onClick={() => applyTemplate(3600, 10)}>临时排查 · 1 小时 / 10 行</button>
+              <button type="button" onClick={() => applyTemplate(86400, 50)}>单日分析 · 1 天 / 50 行</button>
+              <button type="button" onClick={() => applyTemplate(604800, 100)}>一周报表 · 7 天 / 100 行</button>
+            </div>
+            <div className="grant-controls">
+              <label>授权到期时间<input aria-label="本连接到期时间" type="datetime-local" step="1" value={until} onChange={(e) => {
+                manual.current.until = Date.parse(e.target.value) / 1000;
+                setUntil(e.target.value);
+                setByName(false);
+              }}/></label>
+              <button type="button" onClick={() => {
+                manual.current.until = undefined;
+                setUntil('');
+                setByName(false);
+              }}>跟随密钥</button>
+              <label>每页最多返回行数<input type="number" min="1" max="100" aria-invalid={invalidLimit} value={rows} onChange={(e) => editLimit('rows', e.target)}/></label>
+              <label>每页数据量（KiB）<input type="number" min="1" max="256" value={kib} aria-invalid={invalidBytes} onChange={(e) => editLimit('kib', e.target)}/></label>
+              <label>读取超时（秒）<input type="number" min="1" max="30" value={seconds} aria-invalid={invalidTimeout} onChange={(e) => editLimit('seconds', e.target)}/></label>
+            </div>
+            {preferences && <GrantTemplates preferences={preferences} apply={applyTemplate} expiresAt={grantExpiresAt}
+              limits={{pageLimit, pageKib, timeoutSeconds}} invalid={invalidLimit || invalidDate || invalidBytes || invalidTimeout}/>}
+            </div>}
+          </details>
+        </div>
       </fieldset>
       <div className="access-status">
         {(progress || fieldBusy || catalogBusy) && (
@@ -1450,11 +1442,10 @@ function ConnectionEditor({
               setWritePolicy(scopePolicy?.settings.write ?? 'disabled');
               setScope(original);
               setWriteGrants(existing?.writeGrants ?? []);
-              setMarked(new Set());
               setExactName('');
               setExclude('');
               setByName(false);
-              setReadNewFields(false);
+              setTab('read');
               setLimitError('');
               setBatchNote('');
               manual.current = {};

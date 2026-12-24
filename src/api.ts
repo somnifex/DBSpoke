@@ -129,14 +129,13 @@ export interface ScopePolicySnapshot { settings: AgentPolicy; parentSettings: Ag
 export interface ConnectionRule { revision: number; access: Access | null }
 export interface PolicyImpact { client: string; connection: string; action: string; objects: string[] }
 export interface ClientInfo {
-  id: string; name: string; paused: boolean; generation: number; expiresAt: number | null;
+  id: string; name: string; note: string; paused: boolean; generation: number; expiresAt: number | null;
   lastUsed: number | null; lastSuccess: number | null; recentFailures: number;
   globalDefaults: number; groupDefaults: number; connectionDefaults: number;
 }
-export interface AgentGrant { id: string; client: string; name: string; connection: string; objects: AgentObjectGrant[]; writeGrants: AgentWriteGrant[]; byName: boolean; duckFileBound: boolean; effective: Access; restriction: string | null; revision: number; expiresAt: number | null; pageLimit: number; pageKib: number; timeoutSeconds: number }
+export interface AgentGrant { source: 'global' | 'group' | 'connection'; ceiling: Access; configured: Access; write: AgentWritePolicy; id: string; client: string; name: string; connection: string; objects: AgentObjectGrant[]; writeGrants: AgentWriteGrant[]; byName: boolean; duckFileBound: boolean; effective: Access; restriction: string | null; revision: number; expiresAt: number | null; pageLimit: number; pageKib: number; timeoutSeconds: number }
 export interface HttpStatus { external: boolean; enabled: boolean; running: boolean; port: number; endpoint: string | null; error: string | null; checked: boolean }
 export interface AuditFilter { changes: boolean; search: string; client?: string; connection?: string; succeeded?: boolean; start?: number; end?: number }
-export interface AgentPairing { grant: AgentGrant; token: string }
 export interface AgentAuditEntry {
   id: number;
   createdAt: number;
@@ -292,9 +291,12 @@ export const api = {
   scopePolicy: (client: string, scopeType: 'group' | 'connection', scopeId: string) => invoke<ScopePolicySnapshot>('agent_scope_policy', { client, scopeType, scopeId }),
   changeGroupMembers: (selection: GroupSelection, apply: boolean) => invoke<MemberChange[]>('change_group_members', { selection, apply }),
   changeScopePolicy: (client: string, scopeType: 'group' | 'connection', scopeId: string, update: { settings: AgentPolicy; revision: number; followsParent: boolean; parentRevision: number; parentScopeId: string; targetRevision?: string }) => invoke<number>('change_agent_scope_policy', { client, scopeType, scopeId, update }),
-  manageClient: ({id,generation}: ClientInfo, action: 'pause' | 'resume' | 'rotate' | 'revoke', expiresAt?: number) => invoke<string | null>('manage_agent_client', { id, generation, action, expiresAt }),
-  issueAgentKey: (name: string, intent: string, expiresAt?: number) => invoke<{id:string; token:string}>('issue_agent_key', {name, intent, expiresAt}),
-  pairAgent: (name: string, connection: string, objects: AgentObjectGrant[], byName: boolean, revision: string, options: {client: string; replace?: string; generation: number; intent: string; scopePolicy: {settings: AgentPolicy; revision: number; followsParent: boolean; parentRevision: number; parentScopeId: string; targetRevision?: string}; grantExpiresAt?:number; pageLimit:number; pageKib:number; timeoutSeconds:number; writeGrants?: AgentWriteGrant[]}) => invoke<AgentPairing>('pair_agent', { name, connection, objects, byName, revision, options }),
+  manageClient: ({id,generation}: ClientInfo, action: 'pause' | 'resume' | 'rotate' | 'revoke', expiresAt?: number) => invoke<void>('manage_agent_client', { id, generation, action, expiresAt }),
+  issueAgentKey: (name: string, intent: string, expiresAt?: number, note?: string) => invoke<{id:string}>('issue_agent_key', {name, intent, expiresAt, note}),
+  updateAgentKey: ({id,generation}: ClientInfo, name: string, note: string, expiresAt?: number) => invoke<void>('update_agent_key', {id,generation,name,note,expiresAt}),
+  revealAgentKey: ({id,generation}: ClientInfo) => invoke<string>('reveal_agent_key', {id,generation}),
+  checkAgentKey: ({id,generation}: ClientInfo) => invoke<void>('check_agent_key', {id,generation}),
+  pairAgent: (name: string, connection: string, objects: AgentObjectGrant[], byName: boolean, revision: string, options: {client: string; replace?: string; generation: number; intent: string; scopePolicy: {settings: AgentPolicy; revision: number; followsParent: boolean; parentRevision: number; parentScopeId: string; targetRevision?: string}; grantExpiresAt?:number; pageLimit:number; pageKib:number; timeoutSeconds:number; writeGrants?: AgentWriteGrant[]}) => invoke<void>('pair_agent', { name, connection, objects, byName, revision, options }),
   pendingAgentWrites: () => invoke<PendingAgentWrite[]>('pending_agent_writes'),
   sqliteAgentWriteColumns: (id: string, revision: string, table: string) => invoke<AgentWriteColumn[]>('sqlite_agent_write_columns', { id, revision, table }),
   decideAgentWrite: (requestId: string, target: string, generation: number, policyRevision: number, decision: AgentWriteDecision) => invoke<void>('decide_agent_write', { requestId, target, generation, policyRevision, decision }),

@@ -444,10 +444,10 @@ summary { cursor: pointer; padding: 5px 0; }
 .runtime-info, .reset-page { margin-top: 16px; }
 .runtime-info { background: var(--panel); border-radius: 6px; line-height: 1.7; padding: 12px; user-select: text; white-space: pre-wrap; }
 .preference > img:first-child { flex: none; }
-.mcp-settings, .mcp-issued .dialog-fields, .mcp-line, .mcp-more fieldset { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; overflow-wrap: anywhere; }
+.mcp-settings, .mcp-line, .mcp-more fieldset { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; overflow-wrap: anywhere; }
 .mcp-line { padding: 6px 0 16px; border-bottom: 1px solid var(--rule); }
 .mcp-title, .mcp-split, .access-choices, .mcp-more label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.mcp-title code, .mcp-line small, .mcp-copy span, .mcp-issued p, .agent-note { font-size: max(.9em,12px); color: var(--muted); line-height: 1.6; }
+.mcp-title code, .mcp-line small, .mcp-copy span, .agent-note { font-size: max(.9em,12px); color: var(--muted); line-height: 1.6; }
 .mcp-split, .mcp-more label { justify-content: space-between; }
 .mcp-split > *, .mcp-more label > * { min-width: 0; max-width: 100%; }
 .mcp-split select { max-width: 62%; }
@@ -455,13 +455,9 @@ summary { cursor: pointer; padding: 5px 0; }
 .mcp-copy .field-row { align-items: center; }
 .mcp-copy input { flex: 1; font: 13px var(--mono); }
 .mcp-copy span:not(:empty) { display: block; padding-top: 5px; }
-.mcp-issued { width: min(580px, 92vw); }
-.settings .mcp-issued h2 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
-.mcp-issued .dialog-fields { padding: 20px; gap: 12px; }
 .access-choices { width: fit-content; max-width: 100%; border-radius: 7px; background: var(--panel); gap: 3px; padding: 3px; }
 .access-choices [aria-pressed=true] { background: var(--canvas); box-shadow: 0 1px 3px #0002; border-color: var(--control); font-weight: 600; }
 .mcp-more summary { cursor: pointer; padding: 4px 0; }
-.mcp-more[open] fieldset { margin-top: 12px; gap: 14px; }
 .settings-error { display: flex; align-items: center; gap: 8px; padding: 6px 14px; color: var(--danger); background: var(--removed); max-height: 96px; overflow: auto; overflow-wrap: anywhere; }
 .settings-error span { flex: 1; }
 .agent-dialog[open] { display: flex; flex-direction: column; }

@@ -394,7 +394,7 @@ async function checkAgentProfiles() {
       continue;
     }
     if (id==='meilisearch' || id==='duckdb') {
-      await choose(form.querySelector('[aria-label="授权密钥"]'),'other');
+      await choose(dialog.querySelector('[aria-label="授权密钥"]'),'other');
       await until(()=>dialog.innerText.includes(id==='meilisearch'?'旧授权缺少按名称确认':'旧授权未绑定数据库文件'),'旧授权缺少失效提示');
       assert(dialog.querySelector('.agent-grants').innerText.includes('需重新配对') && !dialog.querySelector('.agent-grants').innerText.includes('只读查询'),'已失效授权仍显示可读');
       await choose(dialog.querySelector('[aria-label="授权密钥"]'),'key');
@@ -411,12 +411,14 @@ async function checkAgentProfiles() {
     const byName=form.querySelector('.confirm-name');
     if (id==='meilisearch') {
       assert(form.innerText.includes('重建同名索引或交换索引') && submit.disabled,'缺少索引交换提示');
+      assert(query.checked && nested.disabled,'查询模式未限制仅结构字段');
+      query.click();await tick();
       nested.click();await tick();
       assert(query.disabled && form.innerText.includes('info.title（仅结构）'),'嵌套路径仍允许查询');
       byName.click();await tick();assert(!submit.disabled,'按名称确认后无法授予索引结构');
       nested.click();await tick();assert(!query.disabled && !byName.checked,'移除仅结构字段后查询状态错误');
     }
-    if(queryable(id)) query.click();await tick();
+    if(queryable(id) && !query.checked) query.click();await tick();
     assert(nested.disabled===(id==='meilisearch'),'字段限制与数据源不符 '+id);
     assert(byName && !byName.checked && submit.disabled,'缺少名称确认 '+id);
     byName.click();await tick();assert(!submit.disabled,'确认后无法授权 '+id);
@@ -430,7 +432,7 @@ async function checkAgentProfiles() {
   audit.dispatchEvent(new Event('cancel',{cancelable:true}));await tick();
   assert(!closed && !audit.isConnected && form.querySelector('.agent-columns input').checked,'关闭调用记录丢失配对窗口或字段');
   assert(document.activeElement===openAudit,'关闭调用记录后焦点未返回');
-  await choose(form.querySelector('[aria-label="授权密钥"]'),'other');
+  await choose(dialog.querySelector('[aria-label="授权密钥"]'),'other');
   const cancel=await until(()=>document.querySelector('.confirm-action button'),'切换密钥没有保护草稿');
   cancel.click();await tick();assert(form.querySelector('.agent-columns input').checked,'取消切换丢失草稿');
   form.querySelector('.confirm-name').click();await tick();
@@ -439,8 +441,11 @@ async function checkAgentProfiles() {
   const approve=await until(()=>document.querySelector('.confirm-action button.danger'),'未预览范围');approve.click();
   await until(()=>form.innerText.includes('重新打开 MCP 权限'),'缺少连接变更提示');
   assert(submitted.length===1 && submitted[0].revision==='catalog-meilisearch' && submitted[0].byName && form.querySelector('.agent-columns input').checked,'提交丢失目录版本或字段');
-  const fields=form.querySelector('.dialog-fields');
-  assert(fields.scrollHeight>fields.clientHeight,'长表单缺少内部滚动');
+  const fields=[form.querySelector('.agent-primary'),form.querySelector('.dialog-fields')]
+    .find(node=>getComputedStyle(node).overflowY==='auto' && node.scrollHeight>node.clientHeight);
+  assert(fields,'长表单缺少内部滚动');
+  fields.scrollTop=fields.scrollHeight;
+  assert(fields.scrollTop>0,'长表单无法滚动到按名称确认');
   for (const control of [object,submit,form.querySelector('.confirm-name')]) {
     control.focus();const bounds=dialog.getBoundingClientRect();
     for (const visible of [openAudit,form.querySelector('[role="alert"]')]) {

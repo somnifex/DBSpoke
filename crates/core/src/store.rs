@@ -509,6 +509,12 @@ impl Store {
         Ok(store)
     }
 
+    pub(crate) fn agent_credential_scope(&self) -> Result<String> {
+        Ok(revision_digest(
+            self.0.canonicalize()?.as_os_str().as_encoded_bytes(),
+        ))
+    }
+
     pub(crate) fn db(&self) -> Result<Connection> {
         let db = Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.pragma_update(None, "foreign_keys", true)?;
@@ -1251,6 +1257,19 @@ fn with_credential<T>(
     let entry =
         keyring::Entry::new("com.dbspoke.desktop.v1.database", handle).map_err(credential_error)?;
     operation(&entry)
+}
+
+// Agent 与数据库凭据使用不同的服务名，共用 Windows 会话锁。账号由 Rust 按
+// 工作区和当前密钥身份派生，不接受前端或工作区指定的凭据库目标。
+pub(crate) fn with_agent_credential<T>(
+    account: &str,
+    operation: impl FnOnce(&keyring::Entry) -> keyring::Result<T>,
+) -> Result<T> {
+    #[cfg(windows)]
+    let _guard = credential_lock::acquire()?;
+    keyring::Entry::new("com.dbspoke.desktop.v1.agent", account)
+        .and_then(|entry| operation(&entry))
+        .map_err(|_| Error::Invalid("无法访问此密钥的系统凭据，请检查凭据库或重置密钥".into()))
 }
 
 // 同一 Windows 会话内，多个工作区并发写不同条目时也会丢失变更。

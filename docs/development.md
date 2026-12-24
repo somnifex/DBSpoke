@@ -37,21 +37,21 @@ pwsh -File scripts/build-gbase8s.ps1
 
 ## 自动化测试
 
-集中前端回归使用 `npm run build`、`npm test` 和 `npm run test:workbench`。设置 `DBSPOKE_REALTIME=1` 可增加浏览器帧计时，设置 `DBSPOKE_LAYOUT_SCREENSHOTS=1` 可保留布局截图。检查安装包时，增加 `--external-clients` 可联调 Codex 与 MCP Inspector。参见[复现环境](v1.0/verification.md#外部客户端复现)。
+基础命令见[本地检查](../CONTRIBUTING.md#本地检查)。设置 `DBSPOKE_REALTIME=1` 可增加浏览器帧计时。安装包的双客户端联调见[外部客户端复现](v1.0/verification.md#外部客户端复现)。
 
 ## 工作台布局检查
 
-设置 `DBSPOKE_WORKSPACE_LAYOUT=1` 可增加首页、选源、连接参数、SQL、导出范围、快速查找、常规设置、MCP 接入与全局权限、密钥窗口、高级选项草稿、分组策略与改名、连接对象/字段权限和差异预览十三类页面的两档尺寸、双主题和多标签检查。设置 `DBSPOKE_WORKSPACE_STAGES` 可按逗号分隔的场景名定向运行。另设 `DBSPOKE_WORKSPACE_LIMITS=1` 检查授权模板、读取限制与调用记录。`DBSPOKE_WORKSPACE_LAYOUT_ONLY=1` 可跳过基础场景。`DBSPOKE_AGENT_LAYOUT=1` 另测 500 或 1,000 张表、200 个字段及 PostgreSQL 跨 Schema 检索失败恢复。指定 `DBSPOKE_LAYOUT_DIR` 可将截图保存到独立目录。
+设置 `DBSPOKE_WORKSPACE_LAYOUT=1` 可增加两档尺寸、双主题和多标签检查，覆盖首页、选源、连接参数、SQL、导出、快速查找、常规设置，以及 MCP 接入、密钥、分组策略、授权预览、目录重试和写入审批等场景。按[场景清单](../scripts/run-workbench-browser.mjs)设置 `DBSPOKE_WORKSPACE_STAGES`，用逗号分隔场景名。另设 `DBSPOKE_WORKSPACE_LIMITS=1` 检查授权模板、读取限制与调用记录。`DBSPOKE_WORKSPACE_LAYOUT_ONLY=1` 可跳过基础场景。`DBSPOKE_AGENT_LAYOUT=1` 另测 500 或 1,000 张表、200 个字段及 PostgreSQL 跨 Schema 检索失败恢复。开启 `DBSPOKE_LAYOUT_SCREENSHOTS=1` 后，可用 `DBSPOKE_LAYOUT_DIR` 指定截图目录。
 
 ## Windows 桌面验证
 
 Windows 调试包可运行 `python -X utf8 scripts/verify-windows-startup.py <调试版程序路径>`，需要 pywin32 和 PowerShell 7。脚本在临时目录验证六种工作区错误的系统提示、退出状态和原文件保护。Windows 原生工作台测试使用调试版专用的隔离路径，请勿传入正式版。
 
-使用内嵌前端的调试程序，将 `DBSPOKE_TEST_PLAYWRIGHT` 指向独立安装的 Playwright 模块目录。脚本在 `target/` 下创建隔离工作区、WebView2 用户目录和两个测试库。
+将 `DBSPOKE_TEST_PLAYWRIGHT` 指向本机 Playwright 或 playwright-core 模块目录。默认使用内嵌前端的调试程序。若调试程序使用项目开发地址，先运行 `npm run build`，在独立终端运行 `npx --no-install vite preview --host 127.0.0.1 --port 1420 --strictPort`，确认端口由本次预览独占，再为测试命令设置 `DBSPOKE_TEST_LOCAL_UI=1`，结束后关闭本次预览。脚本在 `target/` 下创建隔离工作区、WebView2 用户目录及测试库。密钥测试使用系统凭据库，完成后从管理界面撤销；若中断，保留本次工作区核对清理结果，不要直接删除目录。
 
 运行 `node scripts/verify-windows-workbench.mjs <调试版程序路径> 3` 默认检查三轮多标签操作。设置 `DBSPOKE_TEST_MCP=1` 可独立检查两个密钥在两个连接上的精准授权、跟随、撤销和重开。将 `DBSPOKE_TEST_INSPECTOR_WEB` 指向 Inspector 2.18.0 的 `clients/web/build/index.js` 可增加 Chrome 图形接入与工具调用。单独设置 `DBSPOKE_TEST_FILES=1` 时，脚本会在新目录内创建示例库，实际打开和保存 SQL、导出筛选结果、核对网格修改及字号。此模式另需 Python 及 pywin32，只操作本次测试进程的系统文件窗口。
 
-单独设置 `DBSPOKE_TEST_FIRST_USE=1` 可验证首次签发、复制失败时的密钥遮挡、授权与撤销。此检查在独立测试窗口内模拟剪贴板拒绝。可再设置 `DBSPOKE_TEST_CATALOG_TABLES=500` 或 `1000`，在本次样例上验证大目录停止和续查。设置 `DBSPOKE_TEST_REFRESH=1` 可验证双窗口换址和旧草稿保护。这两种模式都需 Python，后者还需 WSL Debian、Docker 和本地 `getmeili/meilisearch:v1.59.0` 镜像。请分别使用上述 Windows 调试版测试命令。
+单独设置 `DBSPOKE_TEST_FIRST_USE=1` 可验证首次签发、重复复制、复制失败时的密钥遮挡、授权、暂停、重置与撤销。此检查在独立测试窗口内模拟剪贴板成功和拒绝，不读写系统剪贴板。可再设置 `DBSPOKE_TEST_CATALOG_TABLES=500` 或 `1000`，在本次样例上验证大目录停止和续查。设置 `DBSPOKE_TEST_REFRESH=1` 可验证双窗口换址和旧草稿保护。这两种模式都需 Python，后者还需 WSL Debian、Docker 和本地 `getmeili/meilisearch:v1.59.0` 镜像。请分别使用上述 Windows 调试版测试命令。
 
 Windows 的多标签和 MCP 测试还可设置 `DBSPOKE_TEST_UIA=1`，通过系统辅助功能树核对查询终态和授权字段说明。此选项需要在 Visual Studio x64 开发者 PowerShell 中先编译[测试程序](../scripts/verify-windows-uia.cpp)。
 

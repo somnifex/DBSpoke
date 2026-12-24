@@ -15,8 +15,8 @@ function hasReader(db) {
   return false;
 }
 
-export async function verifyInflight({ page, click, read, root, connection, client, http, stdio }) {
-  const settings = page.locator('.settings');
+export async function verifyInflight({ page, ui, click, read, root, connection, client, http, stdio }) {
+  const settings = ui.area;
   const dialog = page.locator('.confirm-action');
   const state = () => read('SELECT id,paused,generation FROM agent_clients');
   const audit = () => read("SELECT grant_id,connection,succeeded,returned_rows FROM agent_audit WHERE operation='read_records' ORDER BY id");
@@ -29,8 +29,9 @@ export async function verifyInflight({ page, click, read, root, connection, clie
     // 让无索引排序持续到 UI 保存暂停。通过实际锁和审计检查时序，不依靠固定延时。
     fixture.exec(`WITH RECURSIVE seq(i) AS (SELECT 1000001 UNION ALL SELECT i+1 FROM seq WHERE i<1600000)
       INSERT INTO orders SELECT i,'zz-test-' || i,'test' FROM seq`);
-    await click(page.locator('.titlebar'), 'MCP 与 AI');
-    await settings.locator('.mcp-more > summary').click();
+    await ui.open();
+    await ui.select('WriteTest');
+    await click(settings, '密钥设置');
     const grants = read('SELECT id,client,connection,scope FROM agent_grants');
     assert.equal(grants.length,1);
     for (const [label,send] of [['HTTP',http],['stdio',stdio]]) {
@@ -47,7 +48,7 @@ export async function verifyInflight({ page, click, read, root, connection, clie
       assert.equal(key,client);
       assert.equal(paused,0);
       await click(settings,'暂停密钥');
-      const approve = dialog.getByRole('button',{name:'确认暂停密钥',exact:true});
+      const approve = dialog.getByRole('button',{name:'暂停密钥',exact:true});
       await approve.waitFor();
       assert(!hasReader(fixture));
       let complete = false;
@@ -74,8 +75,8 @@ export async function verifyInflight({ page, click, read, root, connection, clie
         assert.deepEqual(audit().slice(before.length),[[client,connection,0,null]]);
       } finally { await inflight.catch(()=>{}); }
       await click(settings,'恢复密钥');
-      await click(dialog,'确认恢复密钥');
-      await settings.getByText('已完成恢复密钥',{exact:true}).waitFor();
+      await click(dialog,'恢复密钥');
+      await settings.getByText('已恢复密钥 · WriteTest',{exact:true}).waitFor();
       assert.deepEqual(state(),[[client,0,generation+2]]);
       assert.deepEqual(read('SELECT id,client,connection,scope FROM agent_grants'),grants);
       await validRead();
@@ -86,7 +87,7 @@ export async function verifyInflight({ page, click, read, root, connection, clie
     const before = audit();
     const [[, ,generation]] = state();
     await click(settings,'暂停密钥');
-    const pause = dialog.getByRole('button',{name:'确认暂停密钥',exact:true});
+    const pause = dialog.getByRole('button',{name:'暂停密钥',exact:true});
     await pause.waitFor();
     assert(!hasReader(fixture));
     const pending = Promise.allSettled([http(query),stdio(query)]);
@@ -101,7 +102,7 @@ export async function verifyInflight({ page, click, read, root, connection, clie
       await resume.waitFor();
       assert.deepEqual(state(),[[client,1,generation+1]]);
       await resume.evaluate(node=>node.click());
-      await dialog.getByRole('button',{name:'确认恢复密钥',exact:true}).evaluate(node=>node.click());
+      await dialog.getByRole('button',{name:'恢复密钥',exact:true}).evaluate(node=>node.click());
       while (state()[0][1] === 1) {
         assert(performance.now()-started < 2500,'恢复超时');
         await delay(2);
@@ -125,7 +126,7 @@ export async function verifyInflight({ page, click, read, root, connection, clie
       assert.deepEqual(audit().slice(before.length+2),[[client,connection,1,1],[client,connection,1,1]]);
       console.log('PASS HTTP 与 stdio 同时读取，暂停后立即恢复，两个旧请求均被拒绝，两个新请求均成功');
     } finally { await pending; }
-    await click(settings,'完成');
+    await ui.close();
     fixture.exec('DELETE FROM orders WHERE id BETWEEN 1000001 AND 1600000');
   } finally { fixture.close(); }
 }

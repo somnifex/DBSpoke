@@ -6,11 +6,11 @@ import { desktop, type Preferences } from './api';
 import { defaults, type usePreferences } from './preferences';
 import { confirmAction } from './confirmAction';
 import { SearchInput } from './SearchInput';
-import type { AgentDraft } from './AgentSettings';
+
 
 const pages = {
   general: ['常规', PanelsTopLeft], appearance: ['外观', Monitor], connections: ['连接', Database],
-  editor: ['编辑器与结果', CodeXml], agent: ['MCP 与 AI', Bot], privacy: ['隐私与存储', ShieldCheck], about: ['关于', Info],
+  editor: ['编辑器与结果', CodeXml], agent: ['MCP 管理', Bot], privacy: ['隐私与存储', ShieldCheck], about: ['关于', Info],
 } as const;
 export type SettingsPage = keyof typeof pages;
 type Key = Exclude<keyof Preferences, 'recent' | 'labels' | 'grantTemplates'>;
@@ -97,30 +97,16 @@ function HistoryEntry({ revision }: { revision: number }) {
   </div>;
 }
 
-export function Settings({ initial, logo, model, close, historyRevision, goToConnection }: {
+export function Settings({ initial, logo, model, close, historyRevision, openMcp }: {
   initial: SettingsPage; logo: string; model: Model; close: () => void; historyRevision: number;
-  goToConnection: (connection?: string, client?: string) => Promise<void>;
+  openMcp: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [page, setPage] = useState(initial);
   const [text, setText] = useState('');
   const [modified, setModified] = useState(false);
   const [version, setVersion] = useState('');
-  const [agentBusy, setAgentBusy] = useState(false);
-  const [draft, setDraft] = useState<AgentDraft>({ name: '', expires: '' });
-  const pending = [
-    draft.newGroupName?.trim() && '新分组名称', draft.rename && draft.rename.name.trim() !== draft.rename.original && '分组名称',
-    draft.name && '密钥名称', draft.expires && '密钥有效期',
-    draft.port !== undefined && '本机端口', draft.terms !== undefined && '附加敏感词',
-  ].filter(Boolean).join('、');
-  const [agentModule, setAgentModule] = useState<typeof import('./AgentSettings')>();
-  const [failed, setFailed] = useState(false);
-  const AgentSettings = agentModule?.AgentSettings;
-  async function discardDraft() {
-    return !pending || await confirmAction('放弃 MCP 草稿', `尚未应用的${pending}将被清除。`, '放弃草稿');
-  }
   async function dismiss() {
-    if (agentBusy || !await discardDraft()) return;
     dialog.current?.close();
     close();
   }
@@ -142,9 +128,6 @@ export function Settings({ initial, logo, model, close, historyRevision, goToCon
     return !modified && (search ? matches(pages[section][0] + keywords) : page === section);
   }
   const agent = show('agent', '客户端 密钥 接入接口 地址 全局默认权限 授权 分组 写入 确认 禁止 只读 调用记录 端口 检测 服务 权限变更 敏感词 跟随全局 Agent HTTP stdio');
-  useEffect(() => {
-    if (desktop && agent && !AgentSettings && !failed) void import('./AgentSettings').then(setAgentModule).catch(() => setFailed(true));
-  }, [agent, AgentSettings, failed]);
   const privacy = show('privacy', '查询历史 保留 清空 记录');
   const about = show('about', '诊断 版本 许可');
   const filtered = Boolean(search || modified);
@@ -156,14 +139,14 @@ export function Settings({ initial, logo, model, close, historyRevision, goToCon
   useEffect(() => { dialog.current?.querySelector('article')?.scrollTo(0,0); }, [search, modified]);
   return <dialog className="settings" aria-labelledby="settings-heading" ref={dialog} onCancel={e => { e.preventDefault(); if (e.target === e.currentTarget) void dismiss(); }}>
     <header className="dialog-header"><h2 id="settings-heading">设置</h2>
-      <label className="filter-box"><Search size={15}/><SearchInput disabled={agentBusy} autoFocus aria-label="搜索设置" placeholder="搜索设置" value={text} onValueChange={setText}/></label>
-      <label className="check"><input disabled={agentBusy} type="checkbox" checked={modified} onChange={e => setModified(e.target.checked)}/>仅已修改<span className="changed-count" aria-hidden="true">{changedCount}</span></label>
-      <button className="icon" disabled={agentBusy} aria-label="关闭设置" onClick={dismiss}><X size={16}/></button>
+      <label className="filter-box"><Search size={15}/><SearchInput autoFocus aria-label="搜索设置" placeholder="搜索设置" value={text} onValueChange={setText}/></label>
+      <label className="check"><input type="checkbox" checked={modified} onChange={e => setModified(e.target.checked)}/>仅已修改<span className="changed-count" aria-hidden="true">{changedCount}</span></label>
+      <button className="icon" aria-label="关闭设置" onClick={dismiss}><X size={16}/></button>
     </header>
     <div className="settings-layout">
       <nav aria-label="设置分类">{(Object.keys(pages) as SettingsPage[]).map(key => {
         const [label, Icon] = pages[key];
-        return <button key={key} disabled={agentBusy} aria-current={page === key && !search && !modified ? 'page' : undefined} onClick={() => {setPage(key);setText('');setModified(false);}}><Icon size={16}/>{label}</button>;
+        return <button key={key} aria-current={page === key && !search && !modified ? 'page' : undefined} onClick={() => {if (key === 'agent' && desktop) {openMcp();return;} setPage(key);setText('');setModified(false);}}><Icon size={16}/>{label}</button>;
       })}</nav>
       <article key={page}>
         <h2>{search ? '搜索结果' : modified ? '已修改的设置' : pages[page][0]}</h2>
@@ -184,10 +167,7 @@ export function Settings({ initial, logo, model, close, historyRevision, goToCon
             }}><RotateCcw size={14}/></button>
           </div>)}
         </fieldset>
-        {agent && (!desktop ? <p>请在桌面应用中设置本机 MCP。</p> : AgentSettings ? <AgentSettings lock={setAgentBusy} draft={draft} edit={patch => setDraft(previous => ({...previous, ...patch}))}
-          goToConnection={async (connection, client) => { if (await discardDraft()) await goToConnection(connection, client); }}/> : failed
-          ? <p role="alert" className="error">无法加载 MCP 设置。<button onClick={() => setFailed(false)}>重新加载</button></p>
-          : <p role="status">正在加载 MCP 设置…</p>)}
+        {agent && (desktop ? <button className="bordered" onClick={openMcp}>MCP 管理 <ArrowUpRight size={14}/></button> : <p>请在桌面应用中设置本机 MCP。</p>)}
         {privacy && <HistoryEntry revision={historyRevision}/>}
         {about && <><div className="preference"><img width={62} height={62} src={logo} alt=""/><div>DBSpoke {version}<small>MITNC-1.0 · 保留品牌和商标权</small></div></div><Diagnostics version={version} model={model}/></>}
         {!visible.length && !agent && !privacy && !about && <div className="settings-empty"><span role="status">{modified ? '没有符合条件的已修改设置' : '没有找到相关设置'}</span><button onClick={clearFilters}>清除筛选</button></div>}
@@ -198,6 +178,6 @@ export function Settings({ initial, logo, model, close, historyRevision, goToCon
       </article>
     </div>
     <SettingsFeedback model={model}/>
-    <footer className="dialog-footer"><span role="status">{model.error ? '更改尚未保存' : !desktop ? '预览模式' : !model.ready ? '正在读取…' : model.saving ? '正在保存…' : pending ? `MCP 待处理 · ${pending}` : agent ? '' : '已保存'}</span><span className="spacer"/><button disabled={agentBusy} className="primary" onClick={dismiss}>完成</button></footer>
+    <footer className="dialog-footer"><span role="status">{model.error ? '更改尚未保存' : !desktop ? '预览模式' : !model.ready ? '正在读取…' : model.saving ? '正在保存…' : agent ? '' : '已保存'}</span><span className="spacer"/><button className="primary" onClick={dismiss}>完成</button></footer>
   </dialog>;
 }

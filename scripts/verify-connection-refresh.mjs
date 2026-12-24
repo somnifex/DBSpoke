@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { httpClient } from './verify-first-use.mjs';
+import { httpClient, mcpUi } from './verify-first-use.mjs';
 
 const wsl = ['-d', 'Debian', '--exec'];
 function docker(...args) {
@@ -104,23 +104,19 @@ export async function verifyConnectionRefresh({ runDesktop, read, button, root }
   }
 
   async function cleanup(page) {
-    const settings = page.locator('.settings');
+    const ui = mcpUi(page, button);
+    const { settings } = ui;
     const service = checked => settings.getByRole('switch', { name: '本机 HTTP 服务', checked });
     if (state()[1] || state()[0]) {
-      await click(page.locator('.titlebar'), 'MCP 与 AI');
-      await settings.locator('.service-line').waitFor();
-      if (state()[1]) {
-        await settings.locator('.mcp-more > summary').click();
-        await click(settings, '撤销密钥');
-        await click(confirm(page), '确认撤销密钥');
-        await settings.getByText('已完成撤销密钥', { exact: true }).waitFor();
-      }
+      await ui.open();
+      if (state()[1]) await ui.manage('RefreshTest', '撤销密钥');
+      await ui.openSettings();
       if (state()[0]) {
         await service(true).click();
         await click(confirm(page), '关闭接口');
         await service(false).waitFor();
       }
-      await click(settings, '完成');
+      await ui.close();
     }
     assert.deepEqual(state(), [0, 0, 0, 0]);
     for (const [name] of connections()) {
@@ -136,7 +132,8 @@ export async function verifyConnectionRefresh({ runDesktop, read, button, root }
   async function exercise(page, a, b) {
     assert.deepEqual(connections(), []);
     assert.deepEqual(state(), [0, 0, 0, 0]);
-    const settings = page.locator('.settings');
+    const ui = mcpUi(page, button);
+    const { settings } = ui;
     const side = page.locator('.sidebar');
     const access = page.locator('.agent-dialog');
     const work = page.locator('.search-workbench:not([hidden])');
@@ -161,7 +158,7 @@ export async function verifyConnectionRefresh({ runDesktop, read, button, root }
       const id = access.getByLabel('id', { exact: true });
       assert(!await id.isChecked());
       await id.check();
-      await click(access, '允许只读');
+      await click(access, '查询数据');
       const byName = access.locator('.confirm-name');
       assert(!await byName.isChecked());
       assert(await button(access, '预览并应用').isDisabled());
@@ -188,16 +185,13 @@ export async function verifyConnectionRefresh({ runDesktop, read, button, root }
     await query('订单甲', 101);
     await click(side, 'Meili-A');
     await work.getByText(/书目甲/).first().waitFor();
-    await click(page.locator('.titlebar'), 'MCP 与 AI');
+    await ui.openSettings();
     await settings.getByRole('switch', { name: '本机 HTTP 服务', checked: false }).click();
-    await click(settings, '生成密钥');
-    const issued = settings.locator('.mcp-issued');
-    const endpoint = await issued.getByLabel('接入接口', { exact: true }).inputValue();
+    await ui.create('RefreshTest');
+    const endpoint = await ui.config.getByLabel('接入接口', { exact: true }).inputValue();
     assert.equal(endpoint, `http://127.0.0.1:${read('select port from agent_http')[0][0]}/mcp`);
-    const call = httpClient(endpoint, await issued.getByLabel('密钥', { exact: true }).inputValue());
-    await click(issued, '已保存密钥');
-    await issued.waitFor({ state: 'detached' });
-    await click(settings, '完成');
+    const call = httpClient(endpoint, await ui.reveal());
+    await ui.close();
     await edit(page, 'Meili-A');
     await preview('Meili-A');
     await runDesktop('second', async other => {

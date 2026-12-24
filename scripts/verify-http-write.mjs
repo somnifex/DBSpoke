@@ -1,5 +1,6 @@
 // 仅供隔离工作区使用。两个数据库均由 verify-windows-workbench 在本轮创建。
 import assert from 'node:assert/strict';
+import { mcpUi } from './verify-first-use.mjs';
 import { randomUUID } from 'node:crypto';
 import { join, toNamespacedPath } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -116,7 +117,8 @@ function rows(root, name) {
 }
 
 export async function verifyHttpWrite({page, button, read, root, workspace, runDesktop, mcpProgram, approvalOnly=false, releaseRecovery=false, releaseConcurrency=false, permissionRetry=false}) {
-  const settings = page.locator('.settings');
+  const ui = mcpUi(page, button);
+  const { settings } = ui;
   const access = page.locator('.agent-dialog');
   const confirm = page.locator('.confirm-action');
   const approval = page.locator('#agent-write-approval[open]');
@@ -147,33 +149,36 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
       db.close();
     }
   }
-  await click(page.locator('.titlebar'), 'MCP 与 AI');
+  await ui.openSettings();
   await settings.getByRole('switch',{name:'本机 HTTP 服务',checked:false}).click();
   await settings.getByLabel('全局 Agent 写入默认行为').selectOption('confirm');
   await click(confirm,'确认应用');
   await settings.getByText('全局设置已保存').waitFor();
-  await settings.locator('.mcp-more > summary').click();
-  await settings.getByLabel('新密钥名称').fill('WriteTest');
-  await settings.locator('.issue-key').click();
-  const issued = settings.locator('.mcp-issued');
-  const address = await issued.getByLabel('接入接口',{exact:true}).inputValue();
+  await ui.create('WriteTest');
+  const address = await ui.config.getByLabel('接入接口',{exact:true}).inputValue();
   const [[port]] = read('SELECT port FROM agent_http WHERE enabled=1');
   assert.equal(address,'http://127.0.0.1:' + port + '/mcp');
-  const token = await issued.getByLabel('密钥',{exact:true}).inputValue();
-  assert.equal(token.length,64);
-  await click(issued,'已保存密钥');
-  await issued.waitFor({state:'detached'});
-  await click(settings,'完成');
+  const token = await ui.reveal();
+  await ui.close();
+  const writeTab = () => access.getByRole('button', { name: /^写入(?: · \d+)?$/ }).click();
   await click(page,'编辑连接 DemoA');
   const editor = page.locator('.profile-dialog');
   await click(editor,'MCP 权限');
   await click(access,'查看 orders');
   for (const name of ['id','note']) await access.getByLabel(name,{exact:true}).check();
-  await click(access,'允许只读');
-  const enableWrites = () => access.getByLabel('本连接写入确认方式').selectOption('confirm');
+  const writeMode = access.getByLabel('本连接写入确认方式');
+  const enableWrites = async () => {
+    await writeTab();
+    await writeMode.selectOption('confirm');
+  };
   if (permissionRetry) {
+    await writeTab();
+    await writeMode.selectOption('disabled');
+    await click(access,'读取');
+    await click(access,'查询数据');
     const locked = new DatabaseSync(join(root,'DemoA.db'),{timeout:3000});
     try {
+      // 先禁写，避免继承的逐次确认策略在锁定前已完成表结构核对。
       locked.exec('BEGIN EXCLUSIVE');
       await enableWrites();
       await access.locator('.write-actions').getByText('正在核对 SQLite 表结构…').waitFor();
@@ -185,11 +190,16 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
       await button(access,'重新读取表结构').waitFor({timeout:10000});
       assert(await access.getByLabel('orders 更新',{exact:true}).isDisabled());
     } finally { locked.close(); }
+    await click(access,'读取');
     for (const field of ['id','note']) assert(await access.getByLabel(field,{exact:true}).isChecked());
     assert.deepEqual(read('SELECT id FROM agent_grants'),[]);
     unchanged();
+    await writeTab();
     await click(access,'重新读取表结构');
-  } else await enableWrites();
+  } else {
+    await click(access,'查询数据');
+    await enableWrites();
+  }
   await access.getByLabel('orders 更新',{exact:true}).check();
   await access.getByLabel('orders 可写字段 note',{exact:true}).check();
   await access.locator('.confirm-name').check();
@@ -221,9 +231,11 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     assert.equal(follows,0);
     const verifyFields = async () => {
       await click(access,'查看 orders');
-      for (const field of ['id','note','orders 更新']) {
+      for (const field of ['id','note']) {
         await access.getByLabel(field,{exact:true}).and(access.locator(':checked')).waitFor();
       }
+      await writeTab();
+      await access.getByLabel('orders 更新',{exact:true}).and(access.locator(':checked')).waitFor();
       const column = access.getByLabel('orders 可写字段 note',{exact:true});
       const retryTable = button(access,'重新读取表结构');
       await column.or(retryTable).first().waitFor();
@@ -270,7 +282,7 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
           assert(await snapshotRetry.isEnabled());
           console.log('工作区授权快照读取失败');
         }
-        for (const name of ['查看 orders','预览并应用','允许只读','禁止访问','重试读取对象']) {
+        for (const name of ['查看 orders','预览并应用','查询数据','禁止访问','重试读取对象']) {
           assert.equal(await button(access,name).count(),0);
         }
       } finally {
@@ -338,7 +350,7 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   if (releaseConcurrency || process.env.DBSPOKE_TEST_INFLIGHT === '1') {
     const { verifyInflight } = await import('./verify-inflight.mjs');
     await withStdio(mcpProgram,workspace,client,token,async (_call, _interrupt, stdio) => {
-      await verifyInflight({ page, click, read, root, connection, client, stdio,
+      await verifyInflight({ page, ui, click, read, root, connection, client, stdio,
         http: args => httpTool('read_records',args) });
     });
     unchanged();
@@ -556,6 +568,7 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   await click(page,'编辑连接 DemoA');
   await click(editor,'MCP 权限');
   await click(access,'查看 orders');
+  await writeTab();
   for (const label of ['orders 新增','orders 删除','orders 可写字段 id']) {
     await access.getByLabel(label,{exact:true}).check();
   }
@@ -621,7 +634,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   unchanged();
   await click(page,'编辑连接 DemoA');
   await click(editor,'MCP 权限');
-  await click(access,'允许只读');
+  await writeTab();
+  await writeMode.selectOption('disabled');
   await click(access,'预览并应用');
   await focused(confirm,'取消');
   await click(confirm,'确认应用');
@@ -633,8 +647,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   async function grantNoteUpdate() {
     await click(access,'查看 orders');
     for (const name of ['id','note']) await access.getByLabel(name,{exact:true}).check();
-    await click(access,'允许只读');
-    await access.getByLabel('本连接写入确认方式').selectOption('confirm');
+    await click(access,'查询数据');
+    await enableWrites();
     await access.getByLabel('orders 更新',{exact:true}).check();
     await access.getByLabel('orders 可写字段 note',{exact:true}).check();
     await access.locator('.confirm-name').check();
@@ -669,7 +683,7 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   // 恢复逐次确认后保留一个已批准、未执行的更新，再在连接编辑器切换数据库文件。
   await click(page,'编辑连接 DemoA');
   await click(editor,'MCP 权限');
-  const writeMode = access.getByLabel('本连接写入确认方式');
+  await writeTab();
   await access.locator('fieldset:enabled').waitFor();
   await writeMode.locator('option[value="allow"]:checked').waitFor({state:'attached',timeout:8000});
   assert.equal(await writeMode.inputValue(),'allow');
@@ -677,6 +691,7 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     return read("SELECT scope_id,revision,settings,follows_parent FROM agent_scope_policies WHERE scope_type='connection' ORDER BY scope_id");
   }
   const beforeCopy = savedModes();
+  await access.locator('.grant-limits summary').click();
   await click(access,'代入默认');
   assert.equal(await writeMode.inputValue(),'confirm');
   assert.deepEqual(savedModes(),beforeCopy);
@@ -739,7 +754,7 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     const [[demoB]] = read("SELECT id FROM profiles WHERE name='DemoB'");
     await click(page,'编辑连接 DemoB');
     await click(editor,'MCP 权限');
-    await click(access,'允许只读');
+    await click(access,'查询数据');
     await click(access,'预览并应用');
     await focused(confirm,'取消');
     await runDesktop('policy-second',async second=>{
@@ -766,7 +781,7 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     await confirm.waitFor({state:'detached'});
     await click(access,'重新读取');
     await click(confirm,'放弃草稿');
-    await access.getByText('禁止访问会撤销',{exact:false}).waitFor();
+    await access.locator('[data-rule=deny][aria-pressed=true]').waitFor();
     assert.deepEqual(savedModes(),committed);
     unchanged();
     await click(access,'返回');

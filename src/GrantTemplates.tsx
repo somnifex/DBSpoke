@@ -39,7 +39,7 @@ export function GrantTemplates({ preferences, limits, expiresAt, invalid, apply 
     preferences.update({ grantTemplates: [...templates, { name, durationSeconds, ...limits }] });
     setSelected(name);
     setInput('');
-    setNotice(`已添加模板「${name}」。当前授权未改变。`);
+    setNotice(`已添加模板「${name}」`);
   }
   async function remove() {
     if (!template || !await confirmAction('删除模板', `删除「${template.name}」后，已有授权和当前草稿保持不变。`, '删除模板')) return;
@@ -48,7 +48,7 @@ export function GrantTemplates({ preferences, limits, expiresAt, invalid, apply 
   }
   return <div className="grant-templates">
     <div className="grant-controls">
-      <label>常用模板名称
+      <label>保存为模板
         <input value={input} placeholder="模板名称" aria-invalid={duplicate || invalidName}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' || isImeKey(event.nativeEvent)) return;
@@ -57,7 +57,7 @@ export function GrantTemplates({ preferences, limits, expiresAt, invalid, apply 
           }}
           onChange={(e) => {setInput(e.target.value); setNotice('');}}/>
       </label>
-      <button type="button" className="bordered save-template" disabled={!canSave} onClick={save}>保存当前限制</button>
+      <button type="button" className="bordered save-template" disabled={!canSave} onClick={save}>保存模板</button>
     </div>
     {duplicate && <small role="alert" className="error">模板名称重复</small>}
     {invalidName && <small role="alert" className="error">名称限 40 个字符，不能包含控制字符</small>}

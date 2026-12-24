@@ -10,6 +10,7 @@ import {
   type ClientInfo,
 } from './api';
 import { confirmAction } from './confirmAction';
+import { SearchInput } from './SearchInput';
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' });
 
@@ -25,21 +26,47 @@ function timeRange(period: string, from: string, through: string) {
   return { start: period ? now - Number(period) : undefined, end: undefined };
 }
 
-export function AgentAuditDialog({
-  grants,
-  profiles,
-  clients,
-  connection,
-  recentFailures,
-  close,
-}: {
+type Records = 'calls' | 'permissions' | 'keys' | 'approvals';
+const titles = { calls: '工具调用', permissions: '权限变更', keys: '密钥操作', approvals: '审批历史' };
+
+// Rust 将三类变更写入同一份脱敏日志。分类只依据操作字段，避免将密钥名当作审批结果。
+function category(operation: string): Records {
+  if (['拒绝 Agent 写入', '确认 Agent 写入', '设置此 Key 此连接默认允许 Agent 写入'].includes(operation)) return 'approvals';
+  return operation.includes('密钥') ? 'keys' : 'permissions';
+}
+
+async function auditPage(before: number | undefined, query: AuditFilter, kind: Records, stale: () => boolean) {
+  if (!query.changes) return api.agentAudit(before, query);
+  const search = query.search || (kind === 'keys' ? '密钥' : kind === 'approvals' ? 'Agent 写入' : '');
+  const entries: AgentAuditEntry[] = [];
+  // 补足一页并多看一条，首批原始记录可能全属其他类别。
+  for (;;) {
+    const page = await api.agentAudit(before, { ...query, search });
+    if (stale()) return;
+    entries.push(...page.entries.filter(entry => category(entry.operation) === kind));
+    if (entries.length > 200) return { entries: entries.slice(0, 200), hasMore: true };
+    const cursor = page.entries.at(-1)?.id;
+    if (!page.hasMore || cursor === undefined || (before !== undefined && cursor >= before)) return { entries, hasMore: false };
+    before = cursor;
+  }
+}
+
+type AuditProps = {
   grants: AgentGrant[];
   profiles: AgentProfile[];
   clients: ClientInfo[];
   connection?: string;
+  client?: string;
   recentFailures?: string;
-  close: () => void;
-}) {
+  approvals?: boolean;
+};
+
+export function AgentAuditDialog(props: AuditProps & { close: () => void }) {
+  return <AgentAudit {...props}/>;
+}
+
+export function AgentAudit({ grants, profiles, clients, connection, client, recentFailures, close, approvals }: AuditProps & { close?: () => void }) {
+  const [kind, setKind] = useState<Records>(approvals ? 'approvals' : 'calls');
   const dialog = useRef<HTMLDialogElement>(null);
   const [page, setPage] = useState<HistoryPage<AgentAuditEntry>>({ entries: [], hasMore: false });
   const { entries, hasMore } = page;
@@ -50,12 +77,12 @@ export function AgentAuditDialog({
   const [period, setPeriod] = useState(recentFailures ? '600' : '');
   const [from, setFrom] = useState('');
   const [through, setThrough] = useState('');
-  const [filter, setFilter] = useState<AuditFilter>(() => ({ changes: false, search: '', connection,
-    client: recentFailures, succeeded: recentFailures ? false : undefined, ...timeRange(period, '', '') }));
+  const [filter, setFilter] = useState<AuditFilter>(() => ({ changes: !!approvals, search: '', connection,
+    client: recentFailures ?? client, succeeded: recentFailures ? false : undefined, ...timeRange(period, '', '') }));
   const [text, setText] = useState('');
   const request = useRef(0);
 
-  async function load(clear = false, next: number[] = [], query = filter) {
+  async function load(clear = false, next: number[] = [], query = filter, view = kind) {
     const id = ++request.current;
     setBusy(true);
     setError('');
@@ -67,21 +94,24 @@ export function AgentAuditDialog({
         setPage({ entries: [], hasMore: false });
         setPages([]);
       }
-      const result = await api.agentAudit(next.at(-1), query);
-      if (id !== request.current) return;
+      const result = close ? await api.agentAudit(next.at(-1), query)
+        : await auditPage(next.at(-1), query, view, () => id !== request.current);
+      if (id !== request.current || !result) return;
       setPage(result);
       setPages(next);
     } catch (failure) {
-      if (id === request.current) setError(String(failure));
+      if (id === request.current) setError(close ? String(failure) : clear
+        ? '无法核对清空结果，请刷新记录。' : `${titles[view]}读取失败，请刷新重试。`);
     } finally {
       if (clear) setClearing(false);
       if (id === request.current) setBusy(false);
     }
   }
 
-  function apply(patch: Partial<AuditFilter>) {
+  function apply(patch: Partial<AuditFilter>, view = kind) {
     if (clearing) return;
-    const next = { ...filter, search: text.trim(), ...timeRange(period, from, through), ...patch };
+    const next = { ...filter, search: text.trim(), ...timeRange(period, from, through), ...patch, changes: view !== 'calls' };
+    setKind(view);
     setFilter(next);
     setPage({ entries: [], hasMore: false });
     setPages([]);
@@ -91,7 +121,7 @@ export function AgentAuditDialog({
       setError('结束日期不能早于开始日期');
       return;
     }
-    void load(false, [], next);
+    void load(false, [], next, view);
   }
 
   useEffect(() => {
@@ -102,26 +132,11 @@ export function AgentAuditDialog({
 
   function dismiss() {
     dialog.current?.close();
-    close();
+    close?.();
   }
 
-  return (
-    <dialog
-      className="history-dialog audit-dialog"
-      ref={dialog}
-      aria-labelledby="agent-audit-heading"
-      onCancel={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!busy) dismiss();
-      }}
-    >
-      <header className="dialog-header">
-        <h2 id="agent-audit-heading">{filter.changes ? '权限变更' : 'Agent 调用记录'}</h2>
-        <button type="button" className="icon" onClick={dismiss} disabled={busy} aria-label="关闭" title="关闭">
-          <X size={16} />
-        </button>
-      </header>
+  const views: Records[] = close ? ['calls', 'permissions'] : ['calls', 'permissions', 'keys'];
+  const content = <>
       <div className="dialog-fields">
         <form
           onSubmit={(e) => {
@@ -130,26 +145,16 @@ export function AgentAuditDialog({
           }}
         >
           <fieldset className="audit-filters" aria-label="筛选记录" disabled={clearing}>
-            <div className="access-choices" role="group" aria-label="记录类型">
-              {[false, true].map((changes) => (
-                <button
-                  type="button"
-                  key={String(changes)}
-                  aria-pressed={filter.changes === changes}
-                  onClick={() => apply({ changes, succeeded: undefined })}
-                >
-                  {changes ? '权限变更' : '工具调用'}
+            {!approvals && <div className="access-choices" role="group" aria-label="记录类型">
+              {views.map(view => (
+                <button type="button" key={view} aria-pressed={kind === view}
+                  onClick={() => apply({ succeeded: undefined }, view)}>
+                  {titles[view]}
                 </button>
               ))}
-            </div>
+            </div>}
             <div className="audit-search">
-              <input
-                aria-label="搜索记录"
-                type="search"
-                value={text}
-                placeholder="密钥、连接或操作"
-                onChange={(e) => setText(e.target.value)}
-              />
+              <SearchInput aria-label="搜索记录" value={text} placeholder="密钥、连接或操作" onValueChange={setText}/>
               <button type="submit" className="bordered"><Search size={15} />搜索</button>
             </div>
             <select
@@ -219,16 +224,16 @@ export function AgentAuditDialog({
             {error}
           </p>
         )}
-        {busy && <p role="status">{clearing ? '正在清空调用记录…' : filter.changes ? '正在更新权限变更…' : '正在更新调用记录…'}</p>}
+        {busy && <p role="status">{clearing ? '正在清空调用记录…' : `正在更新${titles[kind]}…`}</p>}
         {!busy && !error && !entries.length && (
-          <p className="access-empty" role="status">{filter.changes ? '暂无匹配的权限变更' : '暂无 Agent 调用记录'}</p>
+          <p className="access-empty" role="status">{kind === 'calls' ? '暂无 Agent 调用记录' : `暂无匹配的${titles[kind]}`}</p>
         )}
         {!!entries.length && (
-          <div key={pages.length} className="history-table" tabIndex={0} role="region" aria-label={filter.changes ? '权限变更明细' : 'Agent 调用明细'}>
+          <div key={pages.length} className="history-table" tabIndex={0} role="region" aria-label={titles[kind] + '明细'}>
             <table>
               <thead>
                 <tr>
-                  {['时间', '密钥', '连接', ...(filter.changes ? ['变更'] : ['工具', '状态', '耗时', '返回行数'])].map(
+                  {['时间', '密钥', '连接', ...(filter.changes ? [approvals ? '审批决定' : '操作'] : ['工具', '状态', '耗时', '返回行数'])].map(
                     (label) => (
                       <th key={label} scope="col">
                         {label}
@@ -241,15 +246,16 @@ export function AgentAuditDialog({
                 {entries.map((entry) => (
                   <tr className="data-row" key={entry.id}>
                     <td>{dateFormat.format(entry.createdAt * 1000)}</td>
-                    <td title={entry.grantId}>
-                      {clients.find((c) => c.id === entry.grantId)?.name ??
+                    <td>
+                      <bdi>{clients.find((c) => c.id === entry.grantId)?.name ??
                         grants.find(({ client }) => client === entry.grantId)?.name ??
-                        (entry.grantId ? '已撤销 · ' + entry.grantId.slice(0, 8) : '全局')}
+                        (entry.grantId ? '已撤销' : '全局')}</bdi>
+                      {entry.grantId && <small> · {entry.grantId.slice(0, 8)}</small>}
                     </td>
-                    <td title={entry.connection ?? undefined}>
-                      {profiles.find(({ id }) => id === entry.connection)?.name ??
-                        entry.connection ??
-                        (entry.operation === 'list_connections' ? '多个连接' : '—')}
+                    <td>
+                      <bdi>{profiles.find(({ id }) => id === entry.connection)?.name ??
+                        (entry.connection ? '已移除 · ' + entry.connection.slice(0, 8) :
+                        entry.operation === 'list_connections' ? '多个连接' : '—')}</bdi>
                     </td>
                     <td>{entry.operation}</td>
                     {!filter.changes && (
@@ -291,6 +297,22 @@ export function AgentAuditDialog({
           <RefreshCw size={15} />刷新
         </button>
       </footer>
+    </>;
+  if (!close) return <section className="mc-audit" aria-label={approvals ? '审批历史' : '调用记录'}>{content}</section>;
+  return (
+    <dialog className="history-dialog audit-dialog" ref={dialog} aria-labelledby="agent-audit-heading"
+      onCancel={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!busy) dismiss();
+      }}>
+      <header className="dialog-header">
+        <h2 id="agent-audit-heading">{filter.changes ? '权限变更' : 'Agent 调用记录'}</h2>
+        <button type="button" className="icon" onClick={dismiss} disabled={busy} aria-label="关闭" title="关闭">
+          <X size={16} />
+        </button>
+      </header>
+      {content}
     </dialog>
   );
 }

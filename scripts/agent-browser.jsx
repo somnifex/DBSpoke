@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { mockIPC } from '@tauri-apps/api/mocks';
 import '../src/style.css';
@@ -34,6 +35,17 @@ async function input(selector, value) {
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set.call(element, value);
   element.dispatchEvent(new Event('input', { bubbles: true }));
   await sleep();
+}
+const connections = [
+  { id: 'db', name: '订单库', adapter, revision: 'saved' },
+  { id: 'other', name: '分析库', adapter, revision: 'other-revision' },
+];
+let multi = false, multiGrant, multiApplied = 0;
+const multiWrites = [];
+function MultipleConnections() {
+  const [id, setId] = useState('db');
+  return <AgentDialog target={connections.find(item => item.id === id)} connections={connections} onConnection={setId}
+    initialClient="locked" onApplied={() => multiApplied++} preferences={preferences} goToKeys={goToKeys} close={async () => {}} />;
 }
 let policyAttempts = 0;
 let catalogAttempts = 0;
@@ -85,11 +97,13 @@ mockIPC(async (cmd, args) => {
         revision:0,followsParent:true,parentRevision:5,parentScopeId:'global',
       };
     case 'list_agent_profiles':
-      return [{ ...profile, adapter, revision: 'saved' }];
+      return multi ? connections : [{ ...profile, adapter, revision: 'saved' }];
     case 'list_agent_clients':
-      return [{ id: 'test', name: '分析', generation: 0 }];
+      return [{ id: 'test', name: '分析', generation: 0 }, ...(multi ? [{ id: 'locked', name: '已锁定', generation: 5 }] : [])];
     case 'list_agent_grants':
-      return [];
+      return multiGrant ? [multiGrant] : [];
+    case 'sqlite_agent_write_columns':
+      return fields.map(column => ({ ...column, primaryKey: column.name === 'id', writable: true }));
     case 'list_agent_groups':
       return [];
     case 'list_objects':
@@ -129,8 +143,19 @@ mockIPC(async (cmd, args) => {
       assert(!args.apply, '预览触发保存');
       return [];
     case 'pair_agent':
+      if (multi) {
+        multiWrites.push(args);
+        multiGrant = {id:'grant', client:args.options.client, name:args.name, connection:args.connection,
+          objects:args.objects, writeGrants:args.options.writeGrants, byName:args.byName, effective:'query',
+          expiresAt:null, pageLimit:100, pageKib:256, timeoutSeconds:30};
+        return {grant: multiGrant};
+      }
       writes++;
       throw Error('暂时无法保存授权');
+    case 'revoke_agent':
+      assert(multi && args.id === 'grant' && args.revision === 5, '撤销目标或版本错误');
+      multiGrant = undefined;
+      return;
     default:
       throw Error(cmd);
   }
@@ -253,6 +278,53 @@ async function checkPostgres(root) {
   assert(count('.tree-object') === 1 && find('[aria-label="查看 乙 / 表20"]'), '跨 Schema 同名表字段错位');
   assert(find('.draft-count').textContent.endsWith('0 个对象 · 0 个字段') && writes === 1, '检索意外修改授权');
 }
+async function checkMultiple(root) {
+  multi = true;
+  benchmark = false;
+  adapter.id = 'sqlite';
+  const narrow = matchMedia('(max-width:760px)').matches;
+  const select = '[aria-label="勾选 table_0001"]';
+  const other = '.agent-connections button:last-child';
+  root.render(<MultipleConnections />);
+  await until(() => find('.agent-context')?.textContent.includes('已锁定') && find(select), '多选连接未锁定指定密钥');
+  assert(!find('[aria-label="授权密钥"]') && find('#agent-heading').textContent.includes('订单库'), '未锁定授权上下文');
+  assert(find('.agent-connections').checkVisibility() !== narrow, '多选连接栏断点错误');
+  await click(select);
+  await until(() => find(select).indeterminate, '勾选后未保留敏感字段半选状态');
+  if (narrow) await click('.agent-back');
+  await click(other);
+  await click('.confirm-action button');
+  if (narrow) await click('.agent-connections [aria-current=true]');
+  await until(() => find(select)?.indeterminate && find('#agent-heading').textContent.includes('订单库'), '取消切换丢失原连接草稿');
+  if (narrow) await click('.agent-back');
+  await click(other);
+  await click('.confirm-action .danger');
+  await until(() => find('#agent-heading').textContent.includes('分析库') && find(select), '未按确认切换目标');
+  assert(!find(select).indeterminate && !find(select).checked && !multiApplied, '连接之间串用草稿或触发提交回调');
+  await click('[data-rule=query]');
+  await click(select);
+  await click('[aria-label="查看 table_0001"]');
+  await click('.agent-mode button:last-child');
+  const remove = '.write-actions [aria-label="table_0001 删除"]';
+  await until(() => find(remove) && !find(remove).disabled, '未开放已核对主键的 SQLite 删除动作');
+  assert(!find('.agent-columns') && !find(remove).checked, '写入混入读取字段或隐式开启动作');
+  await click('.confirm-name');
+  await click(remove);
+  assert(!find('.confirm-name').checked, '写入范围变化没有重置按名称确认');
+  await click('.confirm-name');
+  await click('.agent-dialog [type=submit]');
+  assert(find('.confirm-action').innerText.includes('分析库') && find('.confirm-action').innerText.includes('已锁定'), '提交预览缺少密钥或连接');
+  await click('.confirm-action .danger');
+  await until(() => multiApplied === 1 && find('.agent-dialog footer .danger:enabled'), '保存后未回调或未重载');
+  const applied = multiWrites[0];
+  assert(multiWrites.length === 1 && applied.connection === 'other' && applied.options.scopePolicy.targetRevision === 'other-revision'
+    && applied.options.client === 'locked' && applied.options.generation === 5 && applied.byName
+    && applied.options.writeGrants.length === 1 && applied.options.writeGrants[0].actions.join() === 'delete'
+    && applied.objects.length === 1 && applied.objects[0].fields.join() === 'id', '保存的密钥、连接版本、字段或动作与预览不符');
+  await click('.agent-dialog footer .danger');
+  await click('.confirm-action .danger');
+  await until(() => multiApplied === 2 && !multiGrant, '撤销未刷新调用方');
+}
 async function check() {
   document.documentElement.dataset.theme = params.get('theme');
   const root=createRoot(find('#root'));
@@ -276,8 +348,7 @@ async function check() {
   assert(count('.tree-object') < 40 && read === 0, '首屏过度渲染或提前加载所有字段');
   const all = '[aria-label="勾选全部匹配对象"]',
     search = '[aria-label="搜索对象和已加载字段"]';
-  const query = '.batch-tools button',
-    summary = () => find('.draft-count').textContent,
+  const summary = () => find('.draft-count').textContent,
     batchSummary = () => find('.tree-summary span').textContent;
   const emptyDraft = '授权草稿 · 0 个对象 · 0 个字段';
   async function cancelComposition(selector, stillVisible) {
@@ -294,13 +365,10 @@ async function check() {
   }
   await cancelComposition(search, () => find('.tree-actions label').textContent.trim() === `匹配 ${total}` && !read);
   assert(count('.draft-count[role=status][aria-atomic=true]') === 1 && summary() === emptyDraft, '草稿统计缺少完整的播报上下文');
-  assert(batchSummary() === '未选择对象' && !find('.tree-summary button'), '批量选择应为空');
+  assert(batchSummary() === '已选 0 个对象', '应从空草稿开始');
   await click(all);
-  assert(batchSummary() === `批量选择 · ${total} 个对象` && summary() === emptyDraft && !find('.tree-object small'),
-    '勾选批量目标改变了授权草稿');
-  await click(query);
-  assert(read === 0 && find('.access-status .error').textContent.includes('100'), '超限仍加载字段');
-  await click(all);
+  assert(summary() === emptyDraft && !find('.tree-object small') && !find(all).checked, '超限后改变了草稿');
+  assert(read === 0 && batches === 0 && find('.access-status .error').textContent.includes('100'), '超限仍加载字段');
   const jump = async (selector, key) => {
     const first = find(selector);
     first.focus();
@@ -331,20 +399,19 @@ async function check() {
   assert(summary().includes('0 个字段') && find('.access-status .error'), '200 字段被静默截断');
   await input('[aria-label="搜索字段"]', 'column_199');
   await click('[data-fields=all]');
-  assert(summary() === '授权草稿 · 1 个对象 · 1 个字段' && batchSummary() === '未选择对象',
-    '勾选单个字段改变了批量对象或筛选外字段');
+  assert(summary() === '授权草稿 · 1 个对象 · 1 个字段' && batchSummary() === '已选 1 个对象',
+    '勾选单个字段未反映在对象树');
   if (narrow) await click('.access-tabs button');
   await until(() => find('[aria-label="查看 table_0000"] small'), '切回对象后未渲染草稿标记');
   const object = find('[aria-label="查看 table_0000"]');
   assert(document.getElementById(object.getAttribute('aria-describedby'))?.textContent === '草稿 · 结构 · 1 个字段' &&
     find('.tree-group small').textContent === `已保存 0 / ${total}`, '对象行或分组未区分草稿与已保存权限');
-  await click('[aria-label="勾选 table_0001"]');
-  await input(search, 'table_0000');
-  assert(batchSummary() === '批量选择 · 1 个对象 · 筛选外 1' && find('.tree-group small').textContent === '已保存 0 / 1',
-    '筛选后未标出隐藏的批量目标或分组统计错误');
-  await click('.tree-summary button');
-  assert(document.activeElement === find(search) && !find('.batch-tools') && summary() === '授权草稿 · 1 个对象 · 1 个字段',
-    '取消批量选择丢失焦点或清空字段草稿');
+  assert(find('[aria-label="勾选 table_0000"]').indeterminate && find('.tree-group input').indeterminate,
+    '选中一个字段未显示对象和分组半选');
+  await input(search, 'table_0001');
+  assert(batchSummary() === '已选 1 个对象 · 筛选外 1' && find('.tree-group small').textContent === '已保存 0 / 1',
+    '筛选后未标出隐藏的草稿或分组统计错误');
+  assert(!find(all).checked && !find(all).indeterminate, '匹配对象状态包括筛选外字段');
   await input(search, '');
   if (narrow) await click('.access-tabs button:last-child');
   await click('[data-fields=clear]');
@@ -356,41 +423,52 @@ async function check() {
     assert(document.activeElement === target && read === 1, '重新查看同一对象时丢失焦点或重复读取');
     await click('.access-tabs button');
   }
-  await input(search, 'table_0001');
-  await click(all);
+  await click('[data-rule=query]');
+  await input(search, 'table_000');
   fault = 'stop';
   await click('.load-fields');
   await until(() => release, '大目录未分批读取');
   await click('.access-status button');
   release(); release = undefined; await sleep();
   assert(batches === 1 && find('.load-fields').textContent.includes(String(total-1)), '停止检索后仍派发或缓存迟到结果');
-  await input(search, '');
-  assert(find(all).indeterminate && find('.tree-group input').indeterminate, '部分选中未显示');
-  fault = 'stop';
-  await click(query);
+  await input(search, 'table_001');
+  const group = '.tree-group input';
+  await click(group);
   await until(() => release, '未进入批量读取');
   await click('.access-status button');
   release();
   await sleep();
   assert(summary().includes('0 个对象'), '取消后迟到响应改变草稿');
   fault = 'field';
-  await click(query);
+  await click(group);
   assert(
-    find('.access-status [role=alert]').innerText.includes('暂时不可读') && summary().includes('0 个对象'),
+    find('.access-status [role=alert]').innerText.includes('暂时不可读') && summary().includes('0 个对象') && !find(group).checked,
     '读取失败仍部分应用'
   );
   fault = '';
+  await click(group);
+  await until(() => summary().endsWith('10 个对象 · 10 个字段'), '分组勾选未跳过敏感字段');
+  assert(find(group).indeterminate && find(all).indeterminate && batches === 4, '批量读取未复用 SQLite 或半选状态错误');
+  await click(group);
+  assert(summary() === emptyDraft && !find(group).indeterminate, '取消勾选未清除分组草稿');
+  await input(search, '');
+  await click('[aria-label="勾选 table_0001"]');
   await click('[aria-label="勾选 table_0002"]');
-  await click(query);
-  await until(() => summary().includes('4 个字段'), '批量未排除附加词和内置高风险字段');
-  assert(batches === 2, '两个 SQLite 对象未复用同批读取');
+  await until(() => summary().endsWith('2 个对象 · 2 个字段'), '勾选对象未直接生成草稿');
   await click('[aria-label="查看 table_0001"]');
+  assert(find('.scope-query').checked && !find('.agent-columns [aria-label="email"]').checked,
+    '对象未采用读取规则或扩大了敏感字段权限');
   for (const name of ['phone', 'internal_code']) {
     const box = find(`.agent-columns [aria-label="${name}"]`);
     const description = document.getElementById(box?.getAttribute('aria-describedby'))?.textContent;
     assert(box && !box.checked && description === 'TEXT · 高风险', '高风险字段缺少可访问说明或被批量选中');
   }
+  await click('.agent-columns [aria-label="email"]');
   if (narrow) await click('.access-tabs button');
+  await click('[aria-label="查看 table_0002"]');
+  await click('.agent-columns [aria-label="email"]');
+  if (narrow) await click('.access-tabs button');
+  await click('.agent-exclude summary');
   const exclude = '[aria-label="跨表排除字段名"]';
   await input(exclude, 'unknown_field');
   await click('.batch-tools button:last-of-type');
@@ -401,7 +479,7 @@ async function check() {
   await click('.batch-tools button:last-of-type');
   assert(!writes && summary().includes('2 个字段') && find('.access-status').textContent.includes('已从草稿排除 2 个字段'), '跨表排除错误或提前授权');
   await click('.grant-limits summary');
-  await click('.grant-limits button');
+  await click('.agent-limits .access-choices button');
   await click('.review-name');
   const check = find('.confirm-name');
   const area = find('.dialog-fields').getBoundingClientRect();
@@ -443,19 +521,20 @@ async function check() {
   assert(find(restore)?.textContent === '还原草稿', '只选择对象时无法还原草稿');
   await click(restore);
   assert(!find(all).indeterminate && !find('[aria-label="勾选 table_0001"]').checked && !find('.batch-tools') &&
-    batchSummary() === '未选择对象' && summary() === emptyDraft, '还原草稿仍保留批量目标');
+    batchSummary() === '已选 0 个对象' && summary() === emptyDraft, '还原草稿仍保留批量目标');
   await click('[aria-label="勾选 table_0001"]');
   await input('[aria-label="跨表排除字段名"]', 'email');
   await click(restore);
   await click('[aria-label="勾选 table_0002"]');
   assert(find('[aria-label="跨表排除字段名"]').value === '' && find('.batch-tools button:last-of-type').disabled,
     '还原后在其他表上沿用了旧的跨表排除条件');
-  assert(writes === 1 && summary().includes('0 个字段'), '还原操作重新提交或更改了授权');
+  assert(writes === 1 && summary().endsWith('1 个字段'), '还原后再次勾选未产生独立草稿');
   const timings=await measurePermissions(root);
   await checkSqliteResume(root);
   for (const mode of ['field', 'stop']) await checkFieldRecovery(root, mode);
   await checkPostgres(root);
-  return `PASS MCP ${total} 表，200 字段宽表，授权草稿、批量与筛选外计数、加载、键盘焦点、组字事件、取消、失败重读、模板和敏感排除，像素比 ${devicePixelRatio}，${timings}`;
+  await checkMultiple(root);
+  return `PASS MCP ${total} 表，200 字段宽表，连接切换、读写与撤销、三态草稿、筛选、加载、键盘焦点、组字事件、取消、失败重读、模板和敏感排除，像素比 ${devicePixelRatio}，${timings}`;
 }
 check()
   .catch((error) => 'FAIL ' + error.message)

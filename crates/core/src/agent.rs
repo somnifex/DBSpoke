@@ -170,6 +170,10 @@ pub struct GrantStatus {
     #[serde(flatten)]
     grant: Grant,
     pub effective: policy::Access,
+    pub source: String,
+    pub configured: policy::Access,
+    pub ceiling: policy::Access,
+    pub write: write::WritePolicy,
     pub restriction: Option<&'static str>,
     pub revision: i64,
 }
@@ -402,6 +406,9 @@ impl Store {
             let profile = crate::store::get_profile(&tx, &grant.connection)?;
             let adapter = profile.adapter();
             let (paused,expired):(bool,bool)=tx.query_row("SELECT c.paused,coalesce(k.expires_at<=unixepoch(),0) FROM agent_clients c JOIN agent_credentials k ON k.client=c.id WHERE c.id=?",[&grant.client],|row|Ok((row.get(0)?,row.get(1)?)))?;
+            let (scope, source) =
+                Self::scope_with_source(&tx, &grant.client, &grant.connection, &snapshot.settings)?;
+            let level = scope.read_level();
             let wants_query = grant.objects.iter().any(|o| o.query);
             let (effective, restriction) = if snapshot.settings.paused {
                 (Access::Deny, Some("全局访问已暂停"))
@@ -411,13 +418,7 @@ impl Store {
                 (Access::Deny, Some("密钥已到期"))
             } else if grant.expires_at.is_some_and(|end| end <= now) {
                 (Access::Deny, Some("本连接授权已到期，续期需重新确认范围"))
-            } else if !Store::scoped_policy_allows(
-                &tx,
-                &grant.client,
-                &grant.connection,
-                &snapshot.settings,
-                wants_query,
-            )? {
+            } else if level == Access::Deny {
                 (Access::Deny, Some("连接规则或全局上限已收紧"))
             } else if !grant.permits_structure(adapter)
                 || (profile.file_driver == FileDriver::Duckdb && grant.duck_file.is_none())
@@ -425,12 +426,19 @@ impl Store {
                 (Access::Deny, Some("当前范围不可用，请重新配对"))
             } else if !wants_query {
                 (Access::Structure, None)
-            } else if !adapter.agent_query || (adapter.agent_query_by_name && !grant.by_name) {
+            } else if level == Access::Structure
+                || !adapter.agent_query
+                || (adapter.agent_query_by_name && !grant.by_name)
+            {
                 (Access::Structure, Some("当前只允许查看结构"))
             } else {
                 (Access::Query, None)
             };
             result.push(GrantStatus {
+                source: source.into(),
+                configured: scope.default_access,
+                ceiling: scope.ceiling,
+                write: scope.write,
                 grant,
                 effective,
                 restriction,

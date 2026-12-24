@@ -15,11 +15,11 @@ use std::{
 };
 
 use dbspoke_core::agent::policy::{
-    ClientAction, ClientInfo, ConnectionRule, GroupSelection, Impact, IssuedKey, MemberChange,
+    ClientAction, ClientInfo, ConnectionRule, DesktopKey, GroupSelection, Impact, MemberChange,
     PairOptions, Policy, PolicySnapshot, ScopePolicySnapshot, ScopePolicyUpdate,
 };
 use dbspoke_core::agent::{
-    AgentAuditEntry, AuditFilter, GrantStatus, ObjectGrant, Pairing,
+    AgentAuditEntry, AuditFilter, GrantStatus, ObjectGrant,
     write::{PendingWrite, WriteDecision},
 };
 use dbspoke_core::meilisearch::{self, SearchClient};
@@ -257,31 +257,93 @@ fn list_agent_clients(state: State<AppState>) -> Result<Vec<ClientInfo>, String>
     state.store.agent_clients().map_err(message)
 }
 
-#[tauri::command]
-fn issue_agent_key(
-    state: State<AppState>,
-    name: String,
-    expires_at: Option<i64>,
-    intent: String,
-) -> Result<IssuedKey, String> {
-    state
-        .store
-        .issue_agent_key(&name, expires_at, &intent)
-        .map_err(message)
+async fn key_operation<T: Send + 'static>(
+    state: State<'_, AppState>,
+    operation: impl FnOnce(Store) -> dbspoke_core::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || operation(store))
+        .await
+        .map_err(|_| "无法确认密钥操作结果，请刷新后核对".to_owned())?
+        .map_err(|error| match error {
+            dbspoke_core::Error::Invalid(reason) => reason,
+            _ => "无法完成密钥操作，请检查工作区后刷新".to_owned(),
+        })
 }
 
 #[tauri::command]
-fn manage_agent_client(
-    state: State<AppState>,
+async fn issue_agent_key(
+    state: State<'_, AppState>,
+    name: String,
+    note: Option<String>,
+    expires_at: Option<i64>,
+    intent: String,
+) -> Result<DesktopKey, String> {
+    key_operation(state, move |store| {
+        store.desktop_keys().issue(
+            &name,
+            note.as_deref().unwrap_or_default(),
+            expires_at,
+            &intent,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+async fn manage_agent_client(
+    state: State<'_, AppState>,
     id: String,
     generation: i64,
     action: ClientAction,
     expires_at: Option<i64>,
-) -> Result<Option<String>, String> {
-    state
-        .store
-        .manage_agent_client(&id, generation, action, expires_at)
-        .map_err(message)
+) -> Result<(), String> {
+    key_operation(state, move |store| {
+        store
+            .desktop_keys()
+            .manage(&id, generation, action, expires_at)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn update_agent_key(
+    state: State<'_, AppState>,
+    id: String,
+    generation: i64,
+    name: String,
+    note: String,
+    expires_at: Option<i64>,
+) -> Result<(), String> {
+    key_operation(state, move |store| {
+        store.update_agent_key(&id, generation, &name, &note, expires_at)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn reveal_agent_key(
+    state: State<'_, AppState>,
+    id: String,
+    generation: i64,
+) -> Result<String, String> {
+    key_operation(state, move |store| {
+        store.desktop_keys().reveal(&id, generation)
+    })
+    .await
+    .map(|token| token.to_string())
+}
+
+#[tauri::command]
+async fn check_agent_key(
+    state: State<'_, AppState>,
+    id: String,
+    generation: i64,
+) -> Result<(), String> {
+    key_operation(state, move |store| {
+        store.desktop_keys().check(&id, generation)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -293,7 +355,10 @@ async fn pair_agent(
     by_name: Option<bool>,
     revision: String,
     options: PairOptions,
-) -> Result<Pairing, String> {
+) -> Result<(), String> {
+    if options.client.is_none() || options.generation.is_none() {
+        return Err("请选择已有密钥并重新确认授权".into());
+    }
     state
         .store
         .create_pairing(
@@ -305,6 +370,7 @@ async fn pair_agent(
             options,
         )
         .await
+        .map(|_| ())
         .map_err(message)
 }
 
@@ -2482,6 +2548,8 @@ fn open_workspace(app: &tauri::App) -> Result<AppState, &'static str> {
     };
     let store = Store::open(directory.join("workspace.sqlite3"))
         .map_err(|error| dbspoke_core::workspace_open_error(&error))?;
+    let cleanup = store.clone();
+    tauri::async_runtime::spawn_blocking(move || cleanup.desktop_keys().clean_retired());
     let http = tauri::async_runtime::block_on(LocalHttp::restore(store.clone()))
         .map_err(|_| "无法读取本机 MCP 服务设置。请保留工作区，检查文件是否可读或被占用。")?;
     Ok(AppState {
@@ -2553,6 +2621,9 @@ fn main() {
             agent_http_status,
             configure_agent_http,
             issue_agent_key,
+            update_agent_key,
+            reveal_agent_key,
+            check_agent_key,
             export_agent_skill,
             list_adapters,
             import_custom_uri,

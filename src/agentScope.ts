@@ -38,7 +38,27 @@ export function risk(name: string, comment = '', terms: string[] = []) {
   return '';
 }
 export type Columns = Map<string, ObjectColumn[]>;
-export type Batch = 'query' | 'structure' | 'remove' | 'exclude' | 'sensitive';
+export type Batch = 'query' | 'structure' | 'remove' | 'exclude' | 'sensitive' | 'select' | 'selectQuery';
+export type CheckState = 'none' | 'partial' | 'all';
+
+// 未加载的已授权对象只能证明部分字段有权限。目录变化也不可据字段数判为全选。
+export function objectCheck(grant: AgentObjectGrant | undefined, columns: ObjectColumn[] | undefined, meili: boolean): CheckState {
+  if (!grant?.fields.length) return 'none';
+  if (!columns?.length) return 'partial';
+  const available = grant.query && meili ? columns.filter(c => !structureOnlyField(c.name)) : columns;
+  const fields = new Set(grant.fields);
+  return available.length === fields.size && available.every(c => fields.has(c.name)) ? 'all' : 'partial';
+}
+
+export function groupCheck(items: DirectoryItem[], states: ReadonlyMap<string, CheckState>): CheckState {
+  let selected = 0;
+  for (const { key } of items) {
+    const state = states.get(key);
+    if (state === 'partial') return 'partial';
+    if (state === 'all') selected++;
+  }
+  return !selected ? 'none' : selected === items.length ? 'all' : 'partial';
+}
 export const isHighRisk = (column: ObjectColumn, terms?: string[]) => risk(column.name, column.comment, terms) === '高风险';
 export function changeScope(
   current: AgentObjectGrant[],
@@ -70,12 +90,24 @@ export function changeScope(
     if ((action === 'sensitive' || action === 'exclude') && !old) continue;
     if (!columns && action !== 'exclude') throw Error(`${objectLabel(obj)} 的字段尚未加载完成。`);
     const byName = new Map(columns?.map((c) => [c.name, c]));
-    const names = old?.fields ?? columns!.map((c) => c.name);
-    const query = action === 'query' || (action !== 'structure' && !!old?.query);
+    // 勾选补齐可批量选择的字段；已有对象保留各自的操作，禁止顺带把结构升级为查询。
+    const selecting = action === 'select' || action === 'selectQuery';
+    const previous = new Set(old?.fields);
+    if (selecting && old?.fields.some(name => !byName.has(name)))
+      throw Error(`${objectLabel(obj)} 的字段已变化，请重新读取。`);
+    const names = selecting || !old ? [...byName.keys()] : old.fields;
+    const query = selecting ? (old?.query ?? (action === 'selectQuery' && canRead(obj)))
+      : action === 'query' || (action !== 'structure' && !!old?.query);
     const fields = names.filter((name) => {
       const column = byName.get(name);
       if (action === 'exclude') return !removeNames.has(name);
       if (!column) throw Error(`${objectLabel(obj)} 的字段已变化，请重新读取。`);
+      if (selecting) {
+        if (query && meili && structureOnlyField(name)) return false;
+        if (previous.has(name) || !risk(name, column.comment, terms)) return true;
+        excluded++;
+        return false;
+      }
       if (action === 'sensitive') return !risk(name, column.comment, terms);
       if (!query) return true;
       if (meili && structureOnlyField(name)) {
@@ -88,7 +120,7 @@ export function changeScope(
       }
       return true;
     });
-    if (!fields.length && (action === 'query' || action === 'structure'))
+    if (!fields.length && (selecting || action === 'query' || action === 'structure'))
       throw Error(`${objectLabel(obj)} 没有符合条件的字段，请单独选择。`);
     if (fields.length > 100) throw Error(`${objectLabel(obj)} · ${limitMessage}`);
     if (fields.length) draft.set(key, { name: obj.name, schema: obj.schema, fields, query });

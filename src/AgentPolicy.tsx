@@ -10,7 +10,7 @@ import {
   type AgentGroup,
 } from './api';
 
-export const names = { deny: '禁止访问', structure: '仅结构', query: '允许只读' };
+export const names = { deny: '禁止访问', structure: '查看结构', query: '查询数据' };
 export const levels = ['deny', 'structure', 'query'] as const;
 export const isProduction = (environment?: string) => /生产|线上|^prod(?:uction)?$/i.test(environment?.trim() ?? '');
 export function effectiveAccess(policy: AgentPolicy, id: string) {

@@ -2,6 +2,34 @@
 
 [按需求验收](#按需求验收) · [数据源验证](#数据源验证) · [外部客户端](#外部客户端复现) · [发布检查](../release.md) · [记录格式](#记录格式)
 
+## MCP 工作区实施与验收
+
+1. MCP-04：先验证凭据库保存、重复复制、重置失败回滚、暂停、撤销和并发变更。使用隔离工作区和测试密钥。
+2. UI-03、MCP-01/03/06/07：从标题栏和设置进入，创建两把密钥，按密钥与按连接反查，切换后不得串用；区分服务、认证和授权。核对原查询标签不丢失。
+3. MCP-05/08/09：单连接、跨连接选择、对象三态、字段范围、按名称确认、取消和过期预览、审批与脱敏记录。覆盖 1280×820、740×480、深浅主题与键盘；宽窗检查高级设置右栏不挤压对象/字段选择，窄窗检查折叠后模板、限制与撤销草稿均可操作。实装按[外部客户端复现](#外部客户端复现)另验。
+
+## MCP 工作区实际复验记录（2026-12-23）
+
+Windows 11 Pro for Workstations 10.0.26300 x64，DBSpoke 1.0.1 开发工作树（基线 `d9ecb38`）。桌面专项使用调试程序、WebView2 159.0.4402.78、Node 24.21.0、playwright-core 1.66.1、内嵌 SQLite 3.54.1（rusqlite 0.43.0 / libsqlite3-sys 0.40.0），仅操作隔离工作区、合成文件和一次性测试密钥。按[桌面验证](../development.md#windows-桌面验证)准备本机前端，设置 `DBSPOKE_TEST_LOCAL_UI=1` 并运行 `node scripts/verify-windows-workbench.mjs target/debug/dbspoke.exe 1`。下表各行分别运行，开关均加 `DBSPOKE_TEST_` 前缀；目录为本机 `target/windows-stress-` 后缀，不提交工作区及凭据。
+
+- `cargo test --workspace --locked -j 1 -- --test-threads=1`：148 项通过、0 项失败、132 项默认忽略；作业内存峰值约 6807 MiB。另行运行 `windows_vault_reopen_rotate_and_revoke -- --ignored --test-threads=1`：1 项通过，验证 Windows 凭据库重开、重置和撤销清理。
+- `cargo fmt --all -- --check`、`cargo clippy -j 1 --workspace --all-targets --locked -- -D warnings`：通过。Clippy 输出仅包含上游 vendor 的既有警告。
+- `npm test`：48/48 通过；`npm run build`：通过。`npm run test:workbench` 基础回归 39 个场景；`DBSPOKE_AGENT_LAYOUT=1` 配合 `DBSPOKE_AGENT_LAYOUT_ONLY=1` 的 500/1000 表、200 字段场景 4 个组合通过。`DBSPOKE_WORKSPACE_LAYOUT=1`、`DBSPOKE_WORKSPACE_LAYOUT_ONLY=1`、`DBSPOKE_WORKSPACE_LAYOUT_SKIP_STRESS=1`、`DBSPOKE_WORKSPACE_LIMITS=1`，`DBSPOKE_WORKSPACE_STAGES` 取 `agent,agent-key,agent-drafts,agent-groups,agent-access,agent-preview,agent-write,agent-write-scope,agent-directory-retry,agent-limits,agent-audit`：两档尺寸 × 双主题共 44 项通过；改为核对高级设置实际位置与折叠后，单独复跑其中 `agent-limits` 四项通过。浏览器用模拟 IPC，不充当桌面证据。
+
+| 开关 | 结果与本地目录 |
+| --- | --- |
+| `FIRST_USE=1`，另加 `CATALOG_TABLES=500` 复跑 | `dhItpS`、`9lDNL1` 通过。重复复制、拒绝复制后遮挡、暂停恢复、重置后旧密钥返回 401、按名确认、草稿取消与放弃、审计脱敏、撤销。四轮各读取两行，两次跨连接和一次越字段访问均拒绝；500 表可停止并续查。 |
+| `MCP=1` | `TOocok` 通过。标题栏及设置入口、端口冲突、双密钥双连接、反查字段范围、HTTP/stdio 配置、策略收紧后放宽不恢复范围、敏感字段排除、模板与重开。 |
+| `GLOBAL_WRITE=1`、`PERMISSION_RETRY=1`（分开） | `uP8Fvj`、`2Cn6Jm` 通过。确认前取消不落库、重启版本、目录锁冲突与权限读取失败重试。 |
+| `GROUP_SCALE=1` | `TLEsui` 通过。111 连接策略来源、批量例外、并发旧预览、改名冲突及删除分组保留独立设置。 |
+| `HTTP_WRITE=1`，另加 `INFLIGHT=1` 单独测在途读取 | `nYoHWQ`、`IqeKde` 通过。HTTP/stdio 拒绝、仅本次、限时、会话、默认允许、单行增删改、提交中断与回执缺失不重放、换址旧请求失效；暂停后立即恢复也拒绝旧结果，新请求成功。 |
+
+**失败与复核**：默认并发 `cargo test --workspace --locked` 编译阶段出现 Windows 1455；仅 `-j 1` 的一次编译因内存压力被停止，5 GiB 限额下 `oracle_workflow` 编译报 E0463。上述通过记录使用 9 GiB 作业内存限额、`RAYON_NUM_THREADS=1` 和单测试线程，不代表默认并发复验通过。首次使用的审计行跨行匹配和拒绝分类、分组未变更文案、长表单滚动容器等旧断言均已修正并复验。
+
+`GROUP_READS=1`（`sOqZsE`）：两把密钥各读取 110 个连接的订单编号；禁止七个例外后 Alpha 可见 103 个，Bravo 仍为 110 个。清理窗口未在 10 秒内正常退出，命令失败；只读复核密钥、凭据、授权和待清理凭据均为零。分组和写入专项现改为在原窗口撤销密钥并关闭 HTTP 服务，不放宽退出时限。自动执行检查服务超时，最后一次清理调整未能运行，需复跑 `GROUP_READS=1`、`GROUP_SCALE=1` 和写入专项；表内通过记录对应调整前的运行。
+
+未以调试结果替代正式 NSIS 安装包、Codex 与 MCP Inspector 外部客户端或商业数据源实例验收。Windows UI Automation 专项及 `verify-connection-refresh.mjs` 的 Meilisearch / WSL Docker 实例本轮未运行。
+
 ## 按需求验收
 
 从[本地开发](../development.md)准备环境并按[贡献指南](../../CONTRIBUTING.md#本地检查)执行自动化测试。用隔离的工作区、独立测试凭据和可重建的数据库。记录串行与并行参数、跳过用例与失败现场。重试结果单独登记。

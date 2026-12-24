@@ -9,6 +9,9 @@ use uuid::Uuid;
 use super::{Grant, StoredScope, denied, invalid, pairing_changed};
 use crate::{Result, Store};
 
+mod desktop_keys;
+pub use desktop_keys::DesktopKey;
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub enum Access {
@@ -30,6 +33,14 @@ pub struct Policy {
 }
 
 impl Policy {
+    pub(super) fn read_level(&self) -> Access {
+        if self.paused {
+            Access::Deny
+        } else {
+            self.default_access.min(self.ceiling)
+        }
+    }
+
     pub fn level(&self, connection: &str) -> Access {
         self.ceiling.min(
             self.overrides
@@ -123,6 +134,7 @@ pub struct MemberChange {
 pub struct ClientInfo {
     pub id: String,
     pub name: String,
+    pub note: String,
     pub paused: bool,
     pub expires_at: Option<i64>,
     pub last_used: Option<i64>,
@@ -200,7 +212,7 @@ pub(super) fn policy(db: &Connection) -> Result<PolicySnapshot> {
     })
 }
 
-fn new_credential(db: &Connection, client: &str, expires: Option<i64>) -> Result<String> {
+fn validate_expiry(db: &Connection, expires: Option<i64>) -> Result<()> {
     if let Some(expiry) = expires
         && !db.query_row("SELECT ? > unixepoch()", [expiry], |row| {
             row.get::<_, bool>(0)
@@ -208,6 +220,11 @@ fn new_credential(db: &Connection, client: &str, expires: Option<i64>) -> Result
     {
         return Err(invalid("有效期须晚于当前时间"));
     }
+    Ok(())
+}
+
+fn new_credential(db: &Connection, client: &str, expires: Option<i64>) -> Result<String> {
+    validate_expiry(db, expires)?;
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     db.execute("INSERT INTO agent_credentials (client, token_hash, expires_at) VALUES (?, ?, ?)
         ON CONFLICT(client) DO UPDATE SET token_hash=excluded.token_hash, expires_at=excluded.expires_at",
@@ -231,13 +248,26 @@ fn reserve_intent(db: &Connection, intent: &str) -> Result<()> {
     Ok(())
 }
 
-fn insert_client(db: &Connection, id: &str, name: &str, expires: Option<i64>) -> Result<String> {
-    if name.trim().is_empty() || name.chars().count() > 100 {
+fn validate_client_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 100 {
         return Err(invalid("请输入 1 至 100 个字符的密钥名称"));
     }
+    Ok(name)
+}
+
+fn validate_client_note(note: &str) -> Result<()> {
+    if note.chars().count() > 500 {
+        return Err(invalid("密钥备注不能超过 500 个字符"));
+    }
+    Ok(())
+}
+
+fn insert_client(db: &Connection, id: &str, name: &str, expires: Option<i64>) -> Result<String> {
+    let name = validate_client_name(name)?;
     db.execute(
         "INSERT INTO agent_clients(id,name) VALUES (?,?)",
-        params![id, name.trim()],
+        params![id, name],
     )?;
     db.execute(
         "INSERT INTO agent_changes(client,operation) VALUES(?,'生成密钥')",
@@ -680,6 +710,15 @@ impl Store {
         connection: &str,
         global: &Policy,
     ) -> Result<Policy> {
+        Ok(Self::scope_with_source(db, client, connection, global)?.0)
+    }
+
+    pub(super) fn scope_with_source(
+        db: &Connection,
+        client: &str,
+        connection: &str,
+        global: &Policy,
+    ) -> Result<(Policy, &'static str)> {
         let group: Option<String> = db.query_row(
             "SELECT group_id FROM profiles WHERE id=?",
             [connection],
@@ -690,7 +729,7 @@ impl Store {
             let mut denied = scope_template(global.clone());
             denied.default_access = Access::Deny;
             denied.ceiling = Access::Deny;
-            return Ok(denied);
+            return Ok((denied, "global"));
         }
         let mut effective = scope_template(global.clone());
         if let Some(level) = global_override {
@@ -716,12 +755,15 @@ impl Store {
             Some((settings, false)) => Some(serde_json::from_str::<Policy>(&settings)?),
             _ => None,
         };
+        let mut source = "global";
         if let Some(group_policy) = group_policy {
+            source = "group";
             effective.ceiling = effective.ceiling.min(group_policy.ceiling);
             effective.write = group_policy.write;
             effective.default_access = group_policy.default_access;
         }
         if let Some(connection_policy) = connection_policy {
+            source = "connection";
             effective.ceiling = effective.ceiling.min(connection_policy.ceiling);
             effective.write = connection_policy.write;
             effective.default_access = connection_policy.default_access;
@@ -736,7 +778,7 @@ impl Store {
         if global.write == super::write::WritePolicy::Disabled {
             effective.write = super::write::WritePolicy::Disabled;
         }
-        Ok(effective)
+        Ok((effective, source))
     }
 
     pub(crate) fn initialize_connection_scope_in_tx(
@@ -797,14 +839,10 @@ impl Store {
         connection: &str,
         global: &Policy,
     ) -> Result<Access> {
-        let effective = Self::effective_scope_policy(db, client, connection, global)?;
-        if effective.paused {
-            Ok(Access::Deny)
-        } else {
-            Ok(effective.default_access.min(effective.ceiling))
-        }
+        Ok(Self::effective_scope_policy(db, client, connection, global)?.read_level())
     }
-    pub(super) fn scoped_policy_allows(
+    #[cfg(test)]
+    fn scoped_policy_allows(
         db: &Connection,
         client: &str,
         connection: &str,
@@ -827,13 +865,23 @@ impl Store {
     ) -> Result<IssuedKey> {
         let mut db = self.db()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        reserve_intent(&tx, intent)?;
+        let issued = Self::issue_key_in_tx(&tx, name, expires, intent)?;
+        tx.commit()?;
+        Ok(issued)
+    }
+
+    fn issue_key_in_tx(
+        tx: &Connection,
+        name: &str,
+        expires: Option<i64>,
+        intent: &str,
+    ) -> Result<IssuedKey> {
+        reserve_intent(tx, intent)?;
         let id = Uuid::new_v4().to_string();
-        let token = insert_client(&tx, &id, name, expires)?;
+        let token = insert_client(tx, &id, name, expires)?;
         tx.execute("INSERT INTO agent_scope_policies(client,scope_type,scope_id,settings,follows_parent,parent_revision)
             SELECT ?1,'group',g.id,json_set(json_remove(p.settings,'$.overrides','$.sensitiveTerms'),'$.paused',json('false')),1,p.policy_revision FROM agent_groups g CROSS JOIN agent_policy p WHERE p.id=1", [&id])?;
         tx.execute("UPDATE agent_policy SET revision=revision+1,policy_revision=policy_revision+1 WHERE id=1", [])?;
-        tx.commit()?;
         Ok(IssuedKey { id, token })
     }
 
@@ -1126,7 +1174,8 @@ impl Store {
     }
 
     pub fn agent_clients(&self) -> Result<Vec<ClientInfo>> {
-        let db = self.db()?;
+        let mut connection = self.db()?;
+        let db = connection.transaction()?;
         let mut q = db.prepare("SELECT c.id,c.name,c.paused,k.expires_at,c.generation,
             (SELECT unixepoch(created_at) FROM agent_audit a WHERE a.grant_id=c.id ORDER BY a.id DESC LIMIT 1),
             (SELECT unixepoch(created_at) FROM agent_audit a WHERE a.grant_id=c.id AND a.succeeded ORDER BY a.id DESC LIMIT 1),
@@ -1141,22 +1190,26 @@ impl Store {
             LEFT JOIN agent_scope_policies grouped ON grouped.client=c.id AND grouped.scope_type='group'
                 AND grouped.scope_id=p.group_id AND NOT grouped.follows_parent
             GROUP BY c.id ORDER BY c.name,c.id")?;
-        Ok(q.query_map([], |r| {
-            Ok(ClientInfo {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                paused: r.get(2)?,
-                expires_at: r.get(3)?,
-                generation: r.get(4)?,
-                last_used: r.get(5)?,
-                last_success: r.get(6)?,
-                recent_failures: r.get(7)?,
-                global_defaults: r.get(8)?,
-                group_defaults: r.get(9)?,
-                connection_defaults: r.get(10)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+        let mut clients = q
+            .query_map([], |r| {
+                Ok(ClientInfo {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    note: String::new(),
+                    paused: r.get(2)?,
+                    expires_at: r.get(3)?,
+                    generation: r.get(4)?,
+                    last_used: r.get(5)?,
+                    last_success: r.get(6)?,
+                    recent_failures: r.get(7)?,
+                    global_defaults: r.get(8)?,
+                    group_defaults: r.get(9)?,
+                    connection_defaults: r.get(10)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        desktop_keys::load_notes(&db, &mut clients)?;
+        Ok(clients)
     }
 
     pub fn manage_agent_client(
@@ -1168,6 +1221,18 @@ impl Store {
     ) -> Result<Option<String>> {
         let mut db = self.db()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let token = Self::manage_client_in_tx(&tx, id, generation, action, expires_at)?;
+        tx.commit()?;
+        Ok(token)
+    }
+
+    fn manage_client_in_tx(
+        tx: &Connection,
+        id: &str,
+        generation: i64,
+        action: ClientAction,
+        expires_at: Option<i64>,
+    ) -> Result<Option<String>> {
         if tx.execute(
             "UPDATE agent_clients SET generation=generation+1 WHERE id=? AND generation=?",
             params![id, generation],
@@ -1193,13 +1258,12 @@ impl Store {
                     params![matches!(action, ClientAction::Pause), id],
                 )?;
             }
-            ClientAction::Rotate => token = Some(new_credential(&tx, id, expires_at)?),
+            ClientAction::Rotate => token = Some(new_credential(tx, id, expires_at)?),
             ClientAction::Revoke => {
                 tx.execute("DELETE FROM agent_clients WHERE id=?", [id])?;
             }
         }
         tx.execute("UPDATE agent_policy SET revision=revision+1", [])?;
-        tx.commit()?;
         Ok(token)
     }
 

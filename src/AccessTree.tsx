@@ -4,7 +4,7 @@ import { SearchInput } from './SearchInput';
 import { isImeKey } from './ime';
 import { ChevronDown, ChevronRight, Search, Table2, ShieldAlert } from 'lucide-react';
 import { type SchemaObject, type AgentObjectGrant, type ObjectColumn } from './api';
-import { objectKey, risk, structureOnlyField, type Columns, type DirectoryItem } from './agentScope';
+import { groupCheck, objectCheck, objectKey, risk, structureOnlyField, type CheckState, type Columns, type DirectoryItem } from './agentScope';
 
 const types: Record<SchemaObject['kind'], string> = {
   table: '表',
@@ -105,28 +105,20 @@ function List<T>({
   );
 }
 
-function CheckGroup({
-  label,
-  items,
-  marked,
-  select,
-}: {
+function TreeCheck({ label, state, disabled, toggle }: {
   label: string;
-  items: DirectoryItem[];
-  marked: Set<string>;
-  select: (items: DirectoryItem[], mode: 'all' | 'none' | 'invert') => void;
+  state: CheckState;
+  disabled: boolean;
+  toggle: () => void;
 }) {
-  const count = marked.size ? items.reduce((n, item) => n + Number(marked.has(item.key)), 0) : 0;
   return (
-    <input
-      type="checkbox"
-      aria-label={label}
-      ref={(node) => {
-        if (node) node.indeterminate = count > 0 && count < items.length;
+    <input type="checkbox" aria-label={label} checked={state === 'all'} disabled={disabled}
+      ref={(node) => { if (node) node.indeterminate = state === 'partial'; }}
+      onChange={(event) => {
+        // 点击原生复选框会清除半选态。读取取消或失败时仍须反映旧草稿。
+        event.currentTarget.indeterminate = state === 'partial';
+        toggle();
       }}
-      checked={!!items.length && count === items.length}
-      disabled={!items.length}
-      onChange={(e) => select(items, e.target.checked ? 'all' : 'none')}
     />
   );
 }
@@ -144,8 +136,9 @@ export function AccessTree({
   changed,
   current,
   catalog,
-  marked,
-  setMarked,
+  meili,
+  readOnly,
+  toggle,
   open,
   onSearchAll,
   loading,
@@ -156,8 +149,9 @@ export function AccessTree({
   changed: ReadonlySet<string>;
   current: string;
   catalog: Columns;
-  marked: Set<string>;
-  setMarked: (next: Set<string>) => void;
+  meili: boolean;
+  readOnly: boolean;
+  toggle: (items: SchemaObject[], state: CheckState) => void;
   open: (key: string) => void;
   onSearchAll: (items: SchemaObject[]) => void;
   loading: boolean;
@@ -166,7 +160,10 @@ export function AccessTree({
   const [only, setOnly] = useState(false);
   const [closed, setClosed] = useState(new Set<string>());
   const treeId = useId();
-  const search = useRef<HTMLInputElement>(null);
+  const states = useMemo(() => new Map(scope.map(entry => {
+    const key = objectKey(entry);
+    return [key, objectCheck(entry, catalog.get(key), meili)];
+  })), [scope, catalog, meili]);
   const saved = useMemo(() => new Set(original.map(objectKey)), [original]);
   const draft = useMemo(() => new Map(scope.map((o) => [objectKey(o), o])), [scope]);
   const term = text.trim().toLocaleLowerCase();
@@ -193,9 +190,8 @@ export function AccessTree({
     const groups = new Map<string, { title: string; items: DirectoryItem[] }>();
     for (const item of matches) {
       const o = item.object;
-      const key = JSON.stringify([o.schema, o.kind]);
-      if (!groups.has(key))
-        groups.set(key, { title: [o.schema, types[o.kind] ?? o.kind].filter(Boolean).join(' / '), items: [] });
+      const key = JSON.stringify([o.schema, o.schema === null ? o.kind : null]);
+      if (!groups.has(key)) groups.set(key, { title: o.schema ?? types[o.kind] ?? o.kind, items: [] });
       groups.get(key)!.items.push(item);
     }
     const items: TreeRow[] = [];
@@ -206,21 +202,16 @@ export function AccessTree({
     }
     return items;
   }, [matches, closed]);
-  const hiddenMarked = marked.size ? marked.size - matches.filter((item) => marked.has(item.key)).length : 0;
-  function select(items: DirectoryItem[], mode: 'all' | 'none' | 'invert') {
-    const next = new Set(marked);
-    for (const { key } of items) {
-      if (mode === 'none' || (mode === 'invert' && next.has(key))) next.delete(key);
-      else next.add(key);
-    }
-    setMarked(next);
+  const hidden = scope.length - matches.filter(item => draft.has(item.key)).length;
+  function check(label: string, items: DirectoryItem[], state = groupCheck(items, states)) {
+    return !readOnly && <TreeCheck label={label} state={state} disabled={loading || !items.length}
+      toggle={() => toggle(items.map(item => item.object), state)} />;
   }
   return (
     <section className="access-objects" aria-label="数据库对象">
       <div className="access-search">
         <Search size={15} />
         <SearchInput
-          ref={search}
           aria-label="搜索对象和已加载字段"
           placeholder="搜索对象、已加载字段"
           value={text}
@@ -229,12 +220,9 @@ export function AccessTree({
       </div>
       <div className="mcp-split tree-actions">
         <label className="check">
-          <CheckGroup label="勾选全部匹配对象" items={matches} marked={marked} select={select} />
+          {check('勾选全部匹配对象', matches)}
           匹配 {matches.length}
         </label>
-        <button type="button" disabled={!matches.length} onClick={() => select(matches, 'invert')}>
-          反选
-        </button>
         <label className="check">
           <input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} />
           仅已保存
@@ -267,7 +255,7 @@ export function AccessTree({
             const expanded = !closed.has(row.key);
             return (
               <div className="tree-group" key={row.key} data-row={i}>
-                <CheckGroup label={'勾选分组 ' + row.label} items={row.children} marked={marked} select={select} />
+                {check('勾选分组 ' + row.label, row.children)}
                 <button
                   type="button"
                   aria-expanded={expanded}
@@ -287,18 +275,12 @@ export function AccessTree({
           }
           const item = draft.get(row.key);
           const status = item
-            ? `${changed.has(row.key) ? '草稿' : '已保存'} · ${item.query ? '只读' : '结构'} · ${item.fields.length} 个字段`
+            ? `${changed.has(row.key) ? '草稿' : '已保存'} · ${item.query ? '查询' : '结构'} · ${item.fields.length} 个字段`
             : saved.has(row.key) ? '待移除' : '';
           const statusId = `${treeId}-${i}`;
           return (
             <div className="tree-object" key={row.key} data-row={i} data-current={current === row.key}>
-              <input
-                type="checkbox"
-                aria-label={'勾选 ' + row.label}
-                aria-describedby={treeId}
-                checked={marked.has(row.key)}
-                onChange={(e) => select([row], e.target.checked ? 'all' : 'none')}
-              />
+              {check('勾选 ' + row.label, [row], states.get(row.key) ?? 'none')}
               <button
                 type="button"
                 title={status ? row.label + ' · ' + status : row.label}
@@ -316,18 +298,8 @@ export function AccessTree({
         }}
       />
       <div className="mcp-split tree-summary">
-        <span id={treeId}>
-          {marked.size ? `批量选择 · ${marked.size} 个对象` : '未选择对象'}
-          {hiddenMarked > 0 && ` · 筛选外 ${hiddenMarked}`}
-        </span>
-        {!!marked.size && (
-          <button type="button" onClick={() => {
-            setMarked(new Set());
-            search.current?.focus();
-          }}>
-            取消勾选
-          </button>
-        )}
+        <span>已选 {scope.length} 个对象{hidden > 0 && ` · 筛选外 ${hidden}`}</span>
+        {!readOnly && <span>勾选对象会跳过敏感字段</span>}
       </div>
     </section>
   );

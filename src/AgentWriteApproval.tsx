@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { isProduction } from './AgentPolicy';
 import { api, type Preferences, type AgentWriteDecision, type AgentWriteField, type PendingAgentWrite } from './api';
@@ -10,50 +10,78 @@ function Fields({ fields }: { fields: AgentWriteField[] }) {
   </div>);
 }
 
-// 审批轮询只更新队列，避免空闲时反复渲染连接列表、编辑器和结果网格。
-export function AgentWriteQueue({ labels }: { labels?: Preferences['labels'] }) {
-  const [queue, setQueue] = useState<PendingAgentWrite[]>([]);
-  const [unavailable, setUnavailable] = useState(false);
-  const requested = useRef(0);
-  const received = useRef(0);
-  const refresh = useCallback(async () => {
-    const version = ++requested.current;
-    const pending = await api.pendingAgentWrites().catch(() => null);
-    if (version <= received.current) return;
-    received.current = version;
-    setUnavailable(pending === null);
-    if (!pending) return;
-    const now = Date.now();
-    const active = pending.filter(item => item.expiresAt * 1000 > now);
-    setQueue(previous => !active.length && !previous.length ? previous : active);
-  }, []);
-  const resolved = useCallback((id: string) => {
-    // 决定或过期后立即重读，先前在途的快照不能复活旧请求。
-    received.current = requested.current;
-    setQueue(items => items.filter(item => item.request.requestId !== id));
-    void refresh();
-  }, [refresh]);
-  useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => {
-      if (received.current === requested.current) void refresh();
-    }, 1200);
-    return () => {
-      window.clearInterval(timer);
-      received.current = requested.current;
-    };
-  }, [refresh]);
-  const current = queue[0];
-  return current ? <AgentWriteApproval
-    key={JSON.stringify([current.request.requestId, current.target, current.generation, current.policyRevision])}
-    current={current} environment={labels ? labels[current.request.connection]?.environment.trim() || '未设置' : '暂时无法读取'}
-    count={queue.length} unavailable={unavailable} resolved={resolved}/> : null;
+// 工作台和审批页共用一次轮询，工作台只在数量变化时更新角标。
+type QueueSnapshot = { queue: PendingAgentWrite[]; unavailable: boolean; loading: boolean };
+const initial: QueueSnapshot = { queue: [], unavailable: false, loading: true };
+let snapshot = initial;
+let version = 0;
+let timer: number;
+let reading = false;
+const listeners = new Set<() => void>();
+
+function publish(queue: PendingAgentWrite[], unavailable: boolean) {
+  if (!queue.length && !snapshot.queue.length && !snapshot.loading && unavailable === snapshot.unavailable) return;
+  snapshot = { queue, unavailable, loading: false };
+  listeners.forEach(listener => listener());
 }
 
-function AgentWriteApproval({ current, environment, count, unavailable, resolved }: {
-  current: PendingAgentWrite; environment: string; count: number; unavailable: boolean; resolved: (id: string) => void;
+async function refresh() {
+  if (reading) return;
+  reading = true;
+  const current = ++version;
+  const pending = await api.pendingAgentWrites().catch(() => null);
+  if (current !== version) return;
+  reading = false;
+  const now = Date.now();
+  publish((pending ?? snapshot.queue).filter(item => item.expiresAt * 1000 > now), pending === null);
+}
+
+function resolved(id: string) {
+  // 决定或过期后立即重读，先前在途的快照不能复活旧请求。
+  ++version;
+  reading = false;
+  publish(snapshot.queue.filter(item => item.request.requestId !== id), snapshot.unavailable);
+  void refresh();
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  if (listeners.size === 1) {
+    void refresh();
+    timer = window.setInterval(refresh, 1200);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size) return;
+    window.clearInterval(timer);
+    ++version;
+    reading = false;
+    snapshot = initial;
+  };
+}
+
+export function useAgentWriteQueue() {
+  return useSyncExternalStore(subscribe, () => snapshot);
+}
+
+export function approvalKey(item: PendingAgentWrite) {
+  return JSON.stringify([item.request.requestId, item.target, item.generation, item.policyRevision]);
+}
+
+export function AgentWriteQueue({ labels, onCount, managed = false }: {
+  labels?: Preferences['labels']; onCount?: (count: number) => void; managed?: boolean;
+}) {
+  const { queue, unavailable } = useAgentWriteQueue();
+  useEffect(() => { onCount?.(queue.length); }, [onCount, queue.length]);
+  if (managed || !queue.length) return null;
+  return <AgentWriteApproval key={approvalKey(queue[0])} current={queue[0]} labels={labels} count={queue.length} unavailable={unavailable}/>;
+}
+
+export function AgentWriteApproval({ current, labels, count, unavailable }: {
+  current: PendingAgentWrite; labels?: Preferences['labels']; count: number; unavailable: boolean;
 }) {
   const { request, generation, target, policyRevision, expiresAt } = current;
+  const environment = labels ? labels[request.connection]?.environment.trim() || '未设置' : '暂时无法读取';
   const dialog = useRef<HTMLDialogElement>(null);
   const safeChoice = useRef<HTMLButtonElement>(null);
   const submitting = useRef(false);

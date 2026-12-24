@@ -37,7 +37,7 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-[工作区检查](.github/workflows/checks.yml)在 Windows 上串行执行 Rust 测试。复现时使用 `cargo test --workspace --locked -j 2 -- --test-threads=1`，并在结果中注明串行或并行。
+[发行工作流](.github/workflows/packages.yml)只在新建版本标签时运行。工作区检查在 Windows 上串行执行 Rust 测试。复现时使用 `cargo test --workspace --locked -j 2 -- --test-threads=1`，并在结果中注明串行或并行。
 
 - **驱动和写入**　使用独立测试库与测试账号，记录服务端、驱动、系统版本及失败或取消场景。更新[数据源矩阵](docs/v1.0/data-sources.md)。
 - **MCP**　检查允许、拒绝、撤销及结果交付前的权限复核。新增写入动作须按[写入矩阵](docs/v1.0/mcp-capabilities.md#agent-写入)逐项验证，工具变化同步更新 [Skill](skills/dbspoke-read/SKILL.md)。

@@ -1,4 +1,4 @@
-// 由 verify-windows-workbench.mjs 在全新调试工作区中调用。密钥只存在于内存中。
+// 由 verify-windows-workbench.mjs 在全新调试工作区中调用。仅使用合成夹具和一次性 MCP 密钥。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -11,25 +11,20 @@ export function httpClient(endpoint, key) {
   return async (name, args = {}, expected = 'ok') => {
     const response = await fetch(endpoint, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(6500),
-      headers: {
-        'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25',
-        Accept: 'application/json, text/event-stream', Authorization: `Bearer ${key}`,
-      },
+      headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25',
+        Accept: 'application/json, text/event-stream', Authorization: `Bearer ${key}` },
       body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } }),
     });
     const text = await response.text();
     assert(!text.includes(key), '响应中不能包含密钥');
-    if (expected === 'inactive') {
-      assert.equal(response.status, 401);
-      return;
-    }
+    if (expected === 'inactive') { assert.equal(response.status, 401); return; }
     assert.equal(response.status, 200);
     const data = JSON.parse(text);
     assert.equal(data.id, id);
     const denied = Boolean(data.error || data.result?.isError);
     assert.equal(denied, expected === 'denied', `${name} 响应状态异常`);
     if (denied) {
-      assert(text.includes('授权范围') && !/订单甲|订单乙|模拟号码|Meili-[AB]|书目甲|书目乙/.test(text), '应返回不含数据的授权错误');
+      assert(text.includes('授权范围') && !/订单甲|订单乙|模拟号码|模拟工号|Meili-[AB]|书目甲|书目乙/.test(text), '应返回不含数据的授权错误');
       return;
     }
     return data.result.structuredContent ?? JSON.parse(data.result.content[0].text);
@@ -50,7 +45,6 @@ async function checkScope(call) {
   return target;
 }
 
-// 只扩充本次生成的订单甲，保留 orders、customers 在对象列表开头。
 function extendCatalog(path, count) {
   const db = new DatabaseSync(path);
   try {
@@ -58,7 +52,7 @@ function extendCatalog(path, count) {
     db.exec('BEGIN');
     for (let i = 2; i < count; i++) db.exec(`CREATE TABLE ux_${i}(${columns.join(',')})`);
     db.exec('COMMIT');
-    assert.equal(db.prepare('SELECT count(*) AS n FROM sqlite_schema WHERE type=\'table\'').get().n, count);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='table'").get().n, count);
   } finally { db.close(); }
 }
 
@@ -70,9 +64,9 @@ async function checkCatalog(access, count) {
   const stop = access.getByRole('button', { name: '停止加载' });
   await access.getByText(/正在核对字段 [1-9]\d* \//).waitFor();
   const completed = await stop.evaluate(node => {
-    const progress = node.parentElement.textContent.match(/正在核对字段 (\d+) \//);
+    const value = Number(node.parentElement.textContent.match(/正在核对字段 (\d+) \//)[1]);
     node.click();
-    return Number(progress[1]);
+    return value;
   });
   await access.getByText(/已停止，授权草稿保持不变/).waitFor();
   const remaining = Number((await resume.innerText()).match(/继续检索 (\d+) 个对象/)[1]);
@@ -80,204 +74,282 @@ async function checkCatalog(access, count) {
   assert(remaining > 0 && retained >= completed && completed > 0 && retained % 20 === 0,
     `停止前已读 ${completed} 个对象，停止后保留 ${retained} 个，剩余 ${remaining} 个`);
   assert.equal(await search.inputValue(), 'id');
-  const matches = n => access.getByText(`匹配 ${n}`, { exact: true }).waitFor();
-  await matches(retained + 1);
-  const id = access.getByLabel('id', { exact: true });
-  assert(await id.isChecked());
+  await access.getByText(`匹配 ${retained + 1}`, { exact: true }).waitFor();
+  assert(await access.getByLabel('id', { exact: true }).isChecked());
   await resume.click();
   await access.getByText(/已检索全部候选对象的字段/).waitFor();
-  await matches(count);
-  assert(await id.isChecked());
+  await access.getByText(`匹配 ${count}`, { exact: true }).waitFor();
+  assert(await access.getByLabel('id', { exact: true }).isChecked());
   assert.equal(await resume.count(), 0);
   await search.fill('');
-  console.log(`PASS ${count} 表，已读 ${completed}，保留 ${retained}，剩余 ${remaining}，续查匹配数和原勾选正确`);
+  console.log(`PASS ${count} 表目录停止、续查和草稿保留`);
+}
+
+// 工作区页面只通过可见导航切换。密钥只由受控的显示动作读入测试进程。
+export function mcpUi(page, button) {
+  const area = page.getByRole('region', { name: 'MCP 管理', exact: true });
+  const nav = area.getByRole('navigation', { name: 'MCP 导航' });
+  const go = name => button(nav, name).click();
+  const settings = area.locator('.mcp-settings');
+  const config = area.locator('.mc-config');
+  const title = name => area.getByRole('heading', { name, exact: true });
+  async function open() {
+    if (!await area.count()) await button(page.locator('.titlebar'), 'MCP 管理').click();
+    await nav.waitFor();
+  }
+  async function openSettings() {
+    await open();
+    await go('设置');
+    await settings.getByRole('switch', { name: '本机 HTTP 服务' }).waitFor();
+  }
+  async function masked() {
+    assert(await config.getByLabel('密钥', { exact: true }).evaluate(input =>
+      input.type === 'password' && /^•+$/.test(input.value)), '隐藏密钥时不应保留原文');
+  }
+  async function select(name) {
+    await go('密钥');
+    await area.locator('.mc-name').getByText(name, { exact: true }).click();
+    await title(name).waitFor();
+  }
+  async function create(name) {
+    await go('密钥');
+    await button(area, '创建密钥').click();
+    const dialog = page.getByRole('dialog', { name: '创建密钥', exact: true });
+    await dialog.getByLabel('密钥名称').fill(name);
+    await button(dialog, '创建密钥').click();
+    await title(name).waitFor();
+    await area.getByText('本地授权有效 0 / 0 个连接', { exact: true }).waitFor();
+    assert.equal(await area.getByLabel('密钥', { exact: true }).count(), 0);
+    await button(area, '接入配置').click();
+    await masked();
+  }
+  async function reveal() {
+    await button(config, '显示密钥').click();
+    await button(config, '隐藏密钥').waitFor();
+    const value = await config.getByLabel('密钥', { exact: true }).inputValue();
+    await button(config, '隐藏密钥').click();
+    await masked();
+    assert(/^[a-f0-9]{64}$/.test(value), '未取得有效的测试密钥');
+    return value;
+  }
+  async function manage(name, action) {
+    await select(name);
+    await button(area, '密钥设置').click();
+    await button(area, action).click();
+    const confirm = page.locator('.confirm-action');
+    await confirm.getByRole('heading', { name: action, exact: true }).waitFor();
+    await button(confirm, action).click();
+    await area.getByText(`已${action} · ${name}`, { exact: true }).waitFor();
+  }
+  async function close() {
+    await button(area, '返回工作台').click();
+    await area.waitFor({ state: 'detached' });
+  }
+  return { area, nav, settings, config, open, openSettings, masked, go, select, create, reveal, manage, close };
 }
 
 export async function verifyFirstUse({ runDesktop, prepare, read, button, catalogTables }) {
   const samples = execFileSync('python', ['-X', 'utf8', 'scripts/prepare-first-use.py'], {
     encoding: 'utf8', windowsHide: true,
   }).trim();
-  console.log('首次使用样例', samples);
   const orders = join(samples, '订单甲.sqlite');
   if (catalogTables) extendCatalog(orders, catalogTables);
-  const original = [orders, join(samples, '订单乙.sqlite'), join(samples, '观察记录.csv')].map(path => [path, readFileSync(path)]);
-  const state = () => read(`SELECT enabled, (SELECT count(*) FROM agent_clients),
-    (SELECT count(*) FROM agent_credentials), (SELECT count(*) FROM agent_grants) FROM agent_http`);
+  const original = [orders, join(samples, '订单乙.sqlite'), join(samples, '观察记录.csv')]
+    .map(path => [path, readFileSync(path)]);
+  const state = () => read(`SELECT enabled,(SELECT count(*) FROM agent_clients),
+    (SELECT count(*) FROM agent_credentials),(SELECT count(*) FROM agent_grants) FROM agent_http`);
   const click = (scope, name) => button(scope, name).click();
-  const openSettings = async page => {
-    await click(page.locator('.titlebar'), 'MCP 与 AI');
-    const settings = page.locator('.settings');
-    await settings.locator('.service-line').waitFor();
-    return settings;
-  };
+  const keyName = '首次使用';
   const service = (settings, checked) => settings.getByRole('switch', { name: '本机 HTTP 服务', checked });
-  async function manage(page, settings, action) {
-    await click(settings, action);
-    await click(page.locator('.confirm-action'), '确认' + action);
-    await settings.getByText('已完成' + action, { exact: true }).waitFor();
+
+  async function edit(page, ui) {
+    await ui.select(keyName);
+    await click(ui.area, '添加授权');
+    const row = ui.area.locator('.mc-pick-row').filter({ hasText: '订单甲' });
+    await row.getByRole('checkbox').check();
+    await click(ui.area, '配置权限');
+    const access = page.locator('.agent-dialog');
+    await access.getByRole('heading', { name: '订单甲', exact: true }).waitFor();
+    await access.locator('form').waitFor();
+    return access;
   }
-  async function disable(page, settings) {
-    await service(settings, true).click();
-    await click(page.locator('.confirm-action'), '关闭接口');
-    await service(settings, false).waitFor();
-    await click(settings, '完成');
+
+  async function disable(page, ui) {
+    await ui.openSettings();
+    if (await service(ui.settings, true).count()) {
+      await service(ui.settings, true).click();
+      await click(page.locator('.confirm-action'), '关闭接口');
+      await service(ui.settings, false).waitFor();
+    }
+    await ui.close();
     assert.deepEqual(state(), [[0, 0, 0, 0]]);
   }
 
-  async function exercise(page) {
-    await prepare(page, samples);
-    const settings = await openSettings(page);
-    const confirm = page.locator('.confirm-action');
-    const form = page.locator('.profile-dialog');
-    const access = page.locator('.agent-dialog');
-    const edit = async () => {
-      await click(page, '编辑连接 订单甲');
-      await click(form, 'MCP 权限');
-      await access.locator('form').waitFor();
-    };
-    const save = async () => {
-      await click(access, '预览并应用');
-      await click(confirm, '确认应用');
-      await access.locator('.connection-feedback .success').waitFor();
-      await access.locator('fieldset:enabled').waitFor();
-    };
-    const setDefault = async rule => {
-      await click(settings, rule);
-      await click(confirm, '确认应用');
-      await settings.getByText('全局设置已保存', { exact: true }).waitFor();
-    };
-    await service(settings, false).click();
-    await click(settings, '生成密钥');
-    const issued = settings.locator('.mcp-issued');
-    const endpoint = await issued.getByLabel('接入接口', { exact: true }).inputValue();
-    const [[port]] = read('SELECT port FROM agent_http WHERE enabled=1');
-    assert.equal(endpoint, `http://127.0.0.1:${port}/mcp`);
-    // 只在本次隔离 WebView 内模拟拒绝，不读取或改写系统剪贴板。
-    await page.evaluate(() => {
-      if (Object.hasOwn(navigator, 'clipboard')) throw Error('测试页已有剪贴板替身');
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: { writeText: async () => { throw Error('拒绝复制'); } },
-      });
-    });
-    try {
-      await click(issued, '复制密钥');
-      await issued.getByText('复制失败。请重试，或点击「显示密钥」后手动复制。', { exact: true }).waitFor();
-      assert(await issued.getByLabel('密钥', { exact: true }).evaluate(input => input.type === 'password'));
-      assert(await button(issued, '复制密钥').evaluate(node => document.activeElement === node));
-      console.log('PASS 模拟剪贴板拒绝，密钥仍遮挡且焦点保留在复制按钮');
-    } finally {
-      await page.evaluate(() => { delete navigator.clipboard; });
-    }
-    const call = httpClient(endpoint, await issued.getByLabel('密钥', { exact: true }).inputValue());
-    await click(issued, '已保存密钥');
-    await issued.waitFor({ state: 'detached' });
-    await click(settings, '检测接入');
-    await settings.getByText(/暂无有效授权，请在编辑连接时设置 MCP 权限/).waitFor();
-    assert.deepEqual(state(), [[1, 1, 1, 0]]);
-    await call('list_connections', {}, 'denied');
-    await click(settings, '完成');
-    console.log('PASS 首屏签发，接口自检正常，未授权时客户端收到授权错误');
-
-    await edit();
-    await button(access, '查看 orders').waitFor();
-    // 只锁本次生成的样例。读取失败时应能在同一页重试，不重新签发密钥。
-    const blocker = new DatabaseSync(orders);
-    try {
-      blocker.exec('BEGIN EXCLUSIVE');
-      await click(access, '查看 orders');
-      await button(access, '重试读取字段').waitFor();
-    } finally { blocker.close(); }
-    await click(access, '重试读取字段');
-    await access.getByLabel('id', { exact: true }).check();
-    await click(access, '允许只读');
-    if (catalogTables) {
-      await checkCatalog(access, catalogTables);
-      assert.deepEqual(state(), [[1, 1, 1, 0]]);
-    }
-    await access.locator('.confirm-name').check();
-    await save();
-    const target = await checkScope(call);
-    console.log('PASS 本地字段读取失败后重试，原密钥仅能读取订单甲 orders.id 101 和 102');
-
-    await call('read_records', { ...target, fields: ['note'], limit: 1 }, 'denied');
-    await click(access, '调用记录');
-    const audit = page.locator('.audit-dialog');
-    await audit.getByLabel('按时间筛选').selectOption('600');
-    await audit.getByLabel('按状态筛选').selectOption('false');
-    const failure = audit.locator('tbody tr').filter({ hasText: '失败' });
-    await failure.waitFor();
-    assert.match(await failure.innerText(), /订单甲.*read_records.*失败/);
-    await click(audit, '权限变更');
-    await audit.locator('tbody tr').filter({hasText:'授予范围'}).first().waitFor();
-    assert.equal(await audit.getByLabel('按时间筛选').inputValue(),'600');
-    assert.match(await audit.locator('tbody').innerText(), /1 个对象 · 1 个字段/);
-    assert.doesNotMatch(await audit.locator('tbody').innerText(), /orders|customers/);
-    await click(audit, '关闭');
-    console.log('PASS 未授权字段拒绝读取，调用记录可按失败状态定位连接和工具');
-
-    for (const name of ['orders', 'customers']) await access.getByLabel('勾选 ' + name, { exact: true }).check();
-    await click(access, '所选对象只读');
-    await access.getByText(/排除 1 个高风险字段/).waitFor();
-    await click(access, '查看 customers');
-    const phone = access.getByRole('checkbox', { name: 'phone', exact: true });
-    assert(!await phone.isChecked());
-    assert.equal(await phone.evaluate(node => document.getElementById(node.getAttribute('aria-describedby'))?.textContent), 'TEXT · 高风险');
-    await access.locator('.confirm-name').check();
-    await click(access, '预览并应用');
-    await click(confirm, '取消');
-    assert(await access.getByLabel('id', { exact: true }).isChecked());
-    await checkScope(call);
-    await click(access, '返回');
-    await click(confirm, '放弃草稿');
-    await click(form, '关闭');
-    console.log('PASS 双表批量只读默认排除手机号，取消后保留草稿且实际权限未变');
-
-    await openSettings(page);
-    await settings.locator('.mcp-more > summary').click();
-    await manage(page, settings, '暂停密钥');
-    await call('list_connections', {}, 'inactive');
-    await manage(page, settings, '恢复密钥');
-    await checkScope(call);
-    await setDefault('禁止访问');
-    await checkScope(call);
-    await click(settings, '完成');
-    await edit();
-    await click(access, '跟随全局');
-    await save();
-    await click(access, '返回');
-    await click(form, '关闭');
-    await call('list_connections', {}, 'denied');
-    await openSettings(page);
-    await setDefault('仅结构');
-    await call('list_connections', {}, 'denied');
-    console.log('PASS 暂停与恢复，独立规则保留范围，跟随禁止后放宽默认值未恢复权限');
-    await settings.locator('.mcp-more > summary').click();
-    await manage(page, settings, '撤销密钥');
-    await call('list_connections', {}, 'inactive');
-    await disable(page, settings);
-  }
-
   try {
-    await runDesktop('webview', exercise);
+    await runDesktop('webview', async page => {
+      await prepare(page, samples);
+      const ui = mcpUi(page, button);
+      await ui.openSettings();
+      await service(ui.settings, false).waitFor();
+      await service(ui.settings, false).click();
+      await click(ui.settings, '检测服务');
+      await ui.settings.getByText('接口检测通过', { exact: true }).waitFor();
+      await ui.create(keyName);
+      const endpoint = await ui.config.getByLabel('接入接口', { exact: true }).inputValue();
+      const copy = ui.config.getByRole('button', { name: /^复制密钥 首次使用 · / });
+      const key = await ui.reveal();
+
+      // 替换本次隔离页面的剪贴板 API，不读取或改写系统剪贴板。
+      await page.evaluate(() => {
+        if (Object.hasOwn(navigator, 'clipboard')) throw Error('剪贴板已被替换');
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true, value: { writeText: async () => { throw Error('拒绝复制'); } },
+        });
+      });
+      try {
+        await copy.click();
+        await ui.config.getByRole('alert').filter({ hasText: '复制失败，请重试或在接入配置中显示密钥。' }).waitFor();
+        await ui.masked();
+        assert(await copy.evaluate(node => document.activeElement === node));
+        await page.evaluate(expected => {
+          navigator.clipboard.matches = [];
+          navigator.clipboard.writeText = async value => { navigator.clipboard.matches.push(value === expected); };
+        }, key);
+        for (let n = 1; n <= 2; n++) {
+          await copy.click();
+          await page.waitForFunction(count => navigator.clipboard.matches.length === count, n);
+          await copy.getByText('已复制').waitFor();
+          await ui.masked();
+        }
+        assert.deepEqual(await page.evaluate(() => navigator.clipboard.matches), [true, true]);
+      } finally {
+        await page.evaluate(() => { delete navigator.clipboard; });
+      }
+
+      const call = httpClient(endpoint, key);
+      await ui.go('密钥');
+      await call('list_connections', {}, 'denied');
+      assert.deepEqual(state(), [[1, 1, 1, 0]]);
+
+      const access = await edit(page, ui);
+      const confirm = page.locator('.confirm-action');
+      async function apply() {
+        await click(access, '预览并应用');
+        await click(confirm, '确认应用');
+        await access.locator('.connection-feedback .success').waitFor();
+        await access.locator('fieldset:enabled').waitFor();
+      }
+      async function setDefault(rule) {
+        await ui.openSettings();
+        await click(ui.settings.getByRole('group', { name: '全局默认权限' }), rule);
+        await click(confirm, '确认应用');
+        await ui.settings.getByText('全局设置已保存', { exact: true }).waitFor();
+      }
+      await button(access, '查看 orders').waitFor();
+      // 锁定本轮生成的夹具，验证字段读取失败后仍可在原编辑器重试。
+      const blocker = new DatabaseSync(orders);
+      try {
+        blocker.exec('BEGIN EXCLUSIVE');
+        await click(access, '查看 orders');
+        await button(access, '重试读取字段').waitFor();
+      } finally { blocker.close(); }
+      await click(access, '重试读取字段');
+      await access.getByLabel('id', { exact: true }).check();
+      await click(access, '查询数据');
+      if (catalogTables) {
+        await checkCatalog(access, catalogTables);
+        assert.deepEqual(state(), [[1, 1, 1, 0]]);
+      }
+      await access.locator('.confirm-name').check();
+      await apply();
+      const target = await checkScope(call);
+      await call('read_records', { ...target, fields: ['note'], limit: 1 }, 'denied');
+      await click(access, '调用记录');
+      const audit = page.locator('.audit-dialog');
+      await audit.getByLabel('按时间筛选').selectOption('600');
+      await audit.getByLabel('按状态筛选').selectOption('false');
+      const failure = audit.locator('tbody tr').filter({ hasText: '失败' });
+      await failure.waitFor();
+      assert.match(await failure.innerText(), /订单甲.*read_records.*失败/s);
+      await click(audit, '权限变更');
+      await audit.locator('tbody tr').filter({hasText:'授予范围'}).first().waitFor();
+      assert.equal(await audit.getByLabel('按时间筛选').inputValue(),'600');
+      assert.match(await audit.locator('tbody').innerText(), /1 个对象 · 1 个字段/);
+      assert.doesNotMatch(await audit.locator('tbody').innerText(), /orders|customers/);
+      await click(audit, '关闭');
+      console.log('PASS 未授权字段拒绝读取，调用记录可按失败状态定位连接和工具');
+      const other = Object.fromEntries(read('SELECT name,id FROM profiles'))['订单乙'];
+      assert(other && other !== target.connection);
+      await call('list_objects', { connection: other }, 'denied');
+      await click(access, '关闭 MCP 权限');
+      await access.waitFor({ state: 'detached' });
+      const grant = ui.area.locator('.mc-grant-row').filter({ hasText: '订单甲' });
+      await click(grant, '编辑');
+      await access.getByLabel('勾选 customers', { exact: true }).click();
+      await access.getByText(/已跳过 1 个敏感字段/).waitFor();
+      await access.getByText(/授权草稿 · 2 个对象/).waitFor();
+      await click(access, '查看 customers');
+      const phone = access.getByRole('checkbox', { name: 'phone', exact: true });
+      assert(!await phone.isChecked());
+      assert.equal(await phone.evaluate(node => document.getElementById(node.getAttribute('aria-describedby'))?.textContent), 'TEXT · 高风险');
+      await access.locator('.confirm-name').check();
+      await click(access, '预览并应用');
+      await click(confirm, '取消');
+      assert(await access.getByLabel('id', { exact: true }).isChecked());
+      await checkScope(call);
+      await click(access, '关闭 MCP 权限');
+      await confirm.getByRole('heading', { name: '放弃授权草稿', exact: true }).waitFor();
+      await click(confirm, '放弃草稿');
+      await access.waitFor({ state: 'detached' });
+      await call('list_objects', { connection: other }, 'denied');
+      console.log('PASS 双表草稿跳过手机号，取消保留草稿，放弃后原授权保持精准');
+
+      await ui.manage(keyName, '暂停密钥');
+      await call('list_connections', {}, 'inactive');
+      await ui.manage(keyName, '恢复密钥');
+      await checkScope(call);
+      await ui.manage(keyName, '重置密钥');
+      await call('list_connections', {}, 'inactive');
+      const rotated = httpClient(endpoint, await ui.reveal());
+      await setDefault('禁止访问');
+      await checkScope(rotated);
+      await ui.select(keyName);
+      await click(grant, '编辑');
+      await access.locator('.grant-limits summary').click();
+      await click(access, '跟随上级');
+      await apply();
+      await click(access, '关闭 MCP 权限');
+      await rotated('list_connections', {}, 'denied');
+      await setDefault('查看结构');
+      await rotated('list_connections', {}, 'denied');
+      console.log('PASS 独立策略保留授权，跟随禁止后放宽默认值不恢复范围');
+      await ui.manage(keyName, '撤销密钥');
+      await rotated('list_connections', {}, 'inactive');
+      await disable(page, ui);
+    });
   } catch (error) {
-    // 即使断言中断，也只重开本次独立工作区，通过正常界面撤销本次密钥。
     try {
-      if (state()[0]?.[0]) {
+      if (state()[0]?.some(Boolean)) {
         await runDesktop('cleanup', async page => {
-          const settings = await openSettings(page);
-          if (state()[0][1] === 1) {
-            await settings.locator('.mcp-more > summary').click();
-            await manage(page, settings, '撤销密钥');
-          }
-          await disable(page, settings);
+          await page.keyboard.press('Escape').catch(() => {});
+          const ui = mcpUi(page, button);
+          await ui.open();
+          if (state()[0][1]) await ui.manage(keyName, '撤销密钥');
+          await disable(page, ui);
         });
       }
-    } catch (cleanup) { throw new AggregateError([error, cleanup], '首次使用检查及清理未完成'); }
+    } catch (cleanup) {
+      throw new AggregateError([error, cleanup], '首次使用检查及清理未完成');
+    }
     throw error;
   }
   for (const [path, bytes] of original) assert(bytes.equals(readFileSync(path)), '首次使用样例发生变化');
-  assert.deepEqual(read(`SELECT succeeded, count(*), coalesce(sum(returned_rows),0) FROM agent_audit
-    GROUP BY succeeded ORDER BY succeeded`), [[0, 1, 0], [1, 16, 8]]);
-  console.log('PASS 撤销后返回 401，关闭接口后无密钥和授权，样例与空白记录未变');
+  assert.deepEqual(read(`SELECT operation,succeeded,count(*),coalesce(sum(returned_rows),0) FROM agent_audit
+    GROUP BY operation,succeeded ORDER BY operation,succeeded`), [
+    ['describe_object', 1, 4, 0], ['list_connections', 1, 4, 0],
+    ['list_objects', 0, 2, 0], ['list_objects', 1, 4, 0],
+    ['read_records', 0, 1, 0], ['read_records', 1, 4, 8],
+  ]);
+  assert.deepEqual(read('SELECT count(*) FROM retired_agent_keys'), [[0]]);
+  console.log('PASS 签发、重复复制、复制失败遮挡、精准授权、暂停/撤销和草稿保护，测试样例保持不变');
 }
