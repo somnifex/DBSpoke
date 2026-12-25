@@ -28,7 +28,7 @@ def seed(folder):
         db.execute('PRAGMA foreign_keys=ON')
         db.execute('BEGIN IMMEDIATE')
         if (db.execute('PRAGMA application_id').fetchone() != (0x44425350,)
-                or db.execute('PRAGMA user_version').fetchone() != (2,)):
+                or db.execute('PRAGMA user_version').fetchone() != (3,)):
             raise ValueError('工作区标记或版本不符')
         for table in EMPTY_TABLES:
             if db.execute('SELECT 1 FROM ' + table + ' LIMIT 1').fetchone():

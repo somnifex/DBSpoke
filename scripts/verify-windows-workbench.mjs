@@ -304,7 +304,6 @@ async function prepare(page, samples) {
 async function verifyMcp(page, app) {
   const ui = mcpUi(page, button);
   const { settings, config } = ui;
-  const editor = page.locator('.profile-dialog');
   const access = page.locator('.agent-dialog');
   const confirm = page.locator('.confirm-action');
   const click = (scope, name) => button(scope, name).click();
@@ -341,29 +340,25 @@ async function verifyMcp(page, app) {
     const panel = access.locator('.grant-limits');
     if (!await panel.evaluate(node => node.open)) await panel.locator('summary').click();
   }
+  let connectionName;
   async function selectKey(name) {
-    const id = Object.fromEntries(read('SELECT name,id FROM agent_clients'))[name];
-    assert(id);
-    const selector = access.getByLabel('授权密钥');
-    if (await selector.inputValue() !== id) await selector.selectOption(id);
+    if (await access.count()) {
+      await click(access,'关闭 MCP 权限');
+      await access.waitFor({state:'detached'});
+      await ui.resource.locator('.mc-connection:not([inert])').waitFor();
+    }
+    await ui.editGrant(connectionName,name);
     await access.locator('fieldset:enabled').first().waitFor();
-    assert.equal(await selector.inputValue(),id);
   }
   async function open(name) {
-    await click(page,'编辑连接 '+name);
-    await editor.locator('#connection-name').fill('changed');
-    assert(await button(editor,'MCP 权限').isDisabled());
-    await editor.locator('#connection-name').fill(name);
-    await click(editor,'MCP 权限');
-    await access.getByRole('heading',{name:name+' · 精确授权',exact:true}).waitFor();
-    await access.locator('form').waitFor();
+    connectionName=name;
+    await ui.sidebar(name);
     await selectKey('Alpha');
   }
   async function back() {
-    await click(access,'返回');
+    await click(access,'关闭 MCP 权限');
     await access.waitFor({state:'detached'});
-    await focused(await button(editor,'MCP 权限').elementHandle());
-    await click(editor,'关闭');
+    await ui.closeResource();
   }
   async function choose() {
     await click(access,'查看 orders');
@@ -391,7 +386,7 @@ async function verifyMcp(page, app) {
   try {
     const conflict = String(occupied.address().port);
     await port.fill(conflict);
-    await settings.getByText('批量恢复与敏感字段',{exact:true}).click();
+    await settings.getByText('敏感字段',{exact:true}).click();
     await terms.fill('draft_field');
     await ui.go('密钥');
     await click(ui.area, '创建密钥');
@@ -407,11 +402,11 @@ async function verifyMcp(page, app) {
     assert.equal(await draft.getByLabel('密钥到期时间').inputValue(),expiry);
     await click(draft,'取消');
     await click(confirm,'放弃更改');
-    await ui.go('返回工作台');
+    await click(page.locator('.settings'), '关闭设置');
     await focused(await button(confirm,'取消').elementHandle());
     assert.match(await confirm.innerText(), /端口、敏感词/);
     await click(confirm,'取消');
-    await ui.go('设置');
+    await ui.go('全局权限与接入');
     await terms.waitFor();
     assert.equal(await terms.inputValue(),'draft_field');
     assert.equal(await port.inputValue(),conflict);
@@ -424,12 +419,12 @@ async function verifyMcp(page, app) {
     assert.equal(await port.inputValue(),conflict);
     await click(settings,'还原端口');
     assert.equal(await port.inputValue(),actual);
-    await ui.go('返回工作台'); await click(confirm,'放弃草稿');
+    await click(page.locator('.settings'), '关闭设置'); await click(confirm,'放弃草稿');
     await ui.area.waitFor({state:'detached'});
     assert.deepEqual(read('SELECT count(*) FROM agent_clients'), [[0]]);
     assert.deepEqual(policy().sensitiveTerms ?? [],[]);
     await ui.openSettings();
-    await settings.getByText('批量恢复与敏感字段',{exact:true}).click();
+    await settings.getByText('敏感字段',{exact:true}).click();
     assert.equal(await terms.inputValue(),'');
     assert.equal(await port.inputValue(),actual);
     console.log('PASS 创建取消、设置草稿跨页、取消退出、端口冲突后自检、还原和放弃均未误写');
@@ -572,15 +567,10 @@ async function verifyMcp(page, app) {
   await back();
   console.log('PASS 只读范围、按名确认、切换密钥、取消、临时收紧与放宽保留两把密钥的精确清单');
 
-  // 从设置返回同一工作区，双向核对已保存的字段，而不是只检查策略上限。
-  await click(page.locator('.titlebar'), '设置');
-  await click(page.locator('.settings nav'), 'MCP 管理');
-  await ui.go('数据库权限');
-  const tree = ui.area.locator('.mc-tree');
-  await tree.getByText('DemoB', { exact:true }).click();
-  await ui.area.getByText('暂无密钥配置精确清单', { exact:false }).waitFor();
-  await tree.getByText('DemoA', { exact:true }).click();
-  const rows = ui.area.locator('.mc-grant-row');
+  await ui.sidebar('DemoB');
+  await ui.resource.getByText('暂无密钥配置精确清单', { exact:false }).waitFor();
+  await ui.sidebar('DemoA');
+  const rows = ui.resource.locator('.mc-grant-row');
   await rows.nth(1).waitFor();
   assert.equal(await rows.count(),2);
   for (const [key, count, level] of [['Alpha',1,'查询数据'],['Bravo',3,'查询数据']]) {
@@ -592,12 +582,15 @@ async function verifyMcp(page, app) {
     await detail.getByText(count === 1 ? 'id' : 'id、note、status', {exact:true}).waitFor();
     await click(detail, '关闭权限详情');
   }
+  await ui.open();
   await ui.select('Alpha');
-  assert.equal(await rows.count(),1);
-  await rows.getByText('DemoA',{exact:true}).waitFor();
-  await rows.getByText('1 个对象 · 1 个字段',{exact:true}).waitFor();
+  await click(ui.area,'有效权限');
+  await click(ui.area,'模拟此密钥');
+  const visible=ui.area.locator('.mc-decision');
+  await visible.getByText('DemoA',{exact:true}).waitFor();
+  assert.equal(await visible.count(),1);
   await ui.close();
-  console.log('PASS 设置入口、按连接反查两把密钥、按密钥反查连接和已保存的字段范围');
+  console.log('PASS 设置按密钥模拟连接，侧栏按连接反查两把密钥和字段范围');
 
   await open('DemoB');
   await click(access,'查询数据');
@@ -641,7 +634,7 @@ async function verifyMcp(page, app) {
 
   // 在真实 SQLite 元数据上验证附加词和跨表排除，模板不应自动选中任何字段。
   await ui.openSettings();
-  await settings.getByText('批量恢复与敏感字段',{exact:true}).click();
+  await settings.getByText('敏感字段',{exact:true}).click();
   await settings.getByLabel('附加高风险词').fill('staff_no，staff_no');
   await click(settings,'保存敏感词');
   await click(confirm,'确认应用');

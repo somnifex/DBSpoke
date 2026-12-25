@@ -91,7 +91,10 @@ export async function verifyConnectionRefresh({ runDesktop, read, button, root }
   const click = (scope, name) => button(scope, name).click();
   const form = page => page.locator('.profile-dialog[open]');
   const confirm = page => page.locator('.confirm-action[open]');
-  const edit = (page, name) => click(page, '编辑连接 ' + name);
+  async function edit(page,name) {
+    await click(page,'连接 '+name+' · 更多操作');
+    await click(page.locator('.sidebar-menu:popover-open'),'编辑连接');
+  }
   const state = () => read(`SELECT enabled, (SELECT count(*) FROM agent_clients),
     (SELECT count(*) FROM agent_credentials), (SELECT count(*) FROM agent_grants) FROM agent_http`)[0];
   const connections = () => read('SELECT name,id FROM profiles ORDER BY name');
@@ -153,7 +156,8 @@ export async function verifyConnectionRefresh({ runDesktop, read, button, root }
       await cell(id + 1).waitFor();
     }
     async function preview(name) {
-      await click(form(page), 'MCP 权限');
+      await ui.sidebar(name);
+      await ui.editGrant(name,'RefreshTest');
       await click(access, '查看 books');
       const id = access.getByLabel('id', { exact: true });
       assert(!await id.isChecked());
@@ -192,7 +196,6 @@ export async function verifyConnectionRefresh({ runDesktop, read, button, root }
     assert.equal(endpoint, `http://127.0.0.1:${read('select port from agent_http')[0][0]}/mcp`);
     const call = httpClient(endpoint, await ui.reveal());
     await ui.close();
-    await edit(page, 'Meili-A');
     await preview('Meili-A');
     await runDesktop('second', async other => {
       for (const [, field, name, , next, value] of targets) {
@@ -218,12 +221,14 @@ export async function verifyConnectionRefresh({ runDesktop, read, button, root }
     assert.equal(await access.locator('form').count(), 0);
     await click(access, '返回连接');
     assert.equal(await confirm(page).count(), 0, '已放弃且目标失效的授权草稿不应再次要求确认');
-    await form(page).locator('.open-agent:focus').waitFor();
-    await form(page).getByText(/核对最新参数/).waitFor();
+    await ui.resource.getByText(/目标已变更或已删除/).waitFor();
+    await ui.closeResource();
+    await edit(page,'Meili-B');
     assert.equal(await form(page).getByLabel('连接名称').inputValue(), 'Meili-B');
     assert.equal(await form(page).getByLabel('服务地址', { exact: true }).inputValue(), b);
     assert.equal(await form(page).getByText('未保存', { exact: true }).count(), 0);
-    console.log('PASS 旧预览拒绝、取消重读保留选择、返回最新连接并恢复焦点');
+    await click(form(page),'关闭');
+    console.log('PASS 旧预览拒绝、取消重读保留选择、从侧栏打开最新连接');
 
     await preview('Meili-B');
     await click(confirm(page), '确认应用');
@@ -240,8 +245,8 @@ export async function verifyConnectionRefresh({ runDesktop, read, button, root }
     const { rows } = await call('read_records', { ...target, fields: ['id'], limit: 1 });
     assert.equal(String(rows[0][0].value), '202');
     await call('read_records', { ...target, fields: ['note'], limit: 1 }, 'denied');
-    await click(access, '返回');
-    await click(form(page), '关闭');
+    await click(access,'关闭 MCP 权限');
+    await ui.closeResource();
     await button(side, 'Meili-B').waitFor();
     await button(side, '订单乙').waitFor();
     assert.equal(await choose.inputValue(), '');

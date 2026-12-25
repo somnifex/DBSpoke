@@ -8,7 +8,7 @@
 
 | 类型 ID | 数据源或系统 | 类别 | 连接方式与限制 |
 | --- | --- | --- | --- |
-| mysql | MySQL | SQL | SQLx 0.9.1。桌面可省略默认库，按账号可见范围选库。MySQL 8.4.13 连接与网格复验通过。另在 Windows x64 用 [8.4.11 独立实例](verification.md#mysql-默认数据库)完成调试版与实装预演，复验两条连接路径、查询、网格更新、CSV 和重开。 |
+| mysql | MySQL | SQL | SQLx 0.9.1。桌面可省略默认库，按账号可见范围选库。省略默认库时不提供在线证明，不影响独立的 MCP 授权判断。MySQL 8.4.13 连接与网格复验通过。另在 Windows x64 用 [8.4.11 独立实例](verification.md#mysql-默认数据库)完成调试版与实装预演，复验两条连接路径、查询、网格更新、CSV 和重开。 |
 | mariadb | MariaDB | SQL | SQLx MySQL 0.9.1，使用独立 MariaDB 实例验证 |
 | diros | Apache Doris | SQL | MySQL 协议与原生表模型。3.0.8 Windows 核心、窗口唯一键网格和独立 stdio 已通过。TLS、取消、事务、多节点并发和安装包继续验收。 |
 | starrocks | StarRocks | SQL | MySQL 协议与原生表模型。3.5.21 Windows 核心、窗口主键和唯一键网格、独立 stdio 已通过。TLS、取消、事务、多节点并发和安装包继续验收。 |
@@ -19,7 +19,7 @@
 | sqlserver | SQL Server | SQL | Tiberius 0.13.0，SQL Server 2022 CU27 通过 Windows 核心工作流，私有 CA 与其他认证待验证。 |
 | iris | InterSystems IRIS | SQL | 共用 Go 进程与 MIT go-irisnative。Community 2026.1 已通过 Windows 核心的 SSH 重连、目录、主键分页与原子网格写入。 |
 | cache | InterSystems Caché | SQL | 共用 Go 进程，独立验收旧版登录和 SQL |
-| sqlite | SQLite | SQL | rusqlite 0.43.0。Windows 合成库已验动态普通表字段基线、敏感字段排除、仅在线可读、原会话断开时提交回滚。两把测试密钥各实读 110 个独立 SQLite 库，撤权 7 个后另一把仍可读 110 个。 |
+| sqlite | SQLite | SQL | rusqlite 0.43.0。Windows 合成库已验动态普通表字段基线、敏感字段排除、格式 3 下断开不撤销授权。旧版的仅在线可读和断开回滚仅作历史记录。两把测试密钥各实读 110 个独立 SQLite 库，撤权 7 个后另一把仍可读 110 个。 |
 | duckdb | DuckDB | SQL | duckdb-rs 1.20001.0 bundled。Windows 核心已验动态普通表、跨 Schema 同名字段隔离与文件替换拒绝；不签发桌面在线证明。 |
 | oracle | Oracle Database | SQL | python-oracledb 26.2.0 Thin 驱动进程，Rust 管理连接、目录、事务及本机 MCP 权限 |
 | oceanbase | OceanBase | SQL | CE 4.3.5.6 MySQL 租户已通过 SQLx 的 Windows 核心流程。Oracle 租户 TNS 复用 Oracle Thin，真实租户和专用 MySQL 握手待补。 |

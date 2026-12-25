@@ -76,7 +76,7 @@ def check(exe, root, case, reason):
             db.execute("CREATE TABLE private_sample(id INTEGER PRIMARY KEY)")
             if case in ("marked", "future"):
                 db.execute("PRAGMA application_id=0x44425350")
-                db.execute("PRAGMA user_version=2" if case == "marked" else "PRAGMA user_version=999")
+                db.execute("PRAGMA user_version=3" if case == "marked" else "PRAGMA user_version=999")
             if case == "busy":
                 db.execute("BEGIN EXCLUSIVE")
             else:

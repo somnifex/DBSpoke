@@ -1,6 +1,6 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 
-export interface ConnectionLabel { group: string; environment: string; favorite: boolean }
+export interface ConnectionLabel { environment: string; favorite: boolean }
 export interface GrantTemplate { name: string; durationSeconds: number | null; pageLimit: number; pageKib: number; timeoutSeconds: number }
 export interface HistoryPage<T> { entries: T[]; hasMore: boolean }
 export interface StartupStatus { enabled: boolean; registered: boolean; notice: string | null }
@@ -115,17 +115,17 @@ export interface AgentGroup { id: string; name: string; revision: number; connec
 export type Access = 'deny' | 'structure' | 'query';
 export type AgentRead = 'off' | 'list' | 'structure' | 'query';
 export interface AgentSelection {
-  mode: 'all' | 'connected' | 'selected' | 'none';
+  mode: 'all' | 'selected' | 'none';
   groups: string[]; connections: string[];
 }
 export interface AgentRule {
-  client: string | null; kind: 'global' | 'key' | 'group' | 'connection'; id: string;
+  client: string | null; kind: 'global' | 'group' | 'connection'; id: string;
   visible: AgentSelection | null; operate: AgentSelection | null; read: AgentRead | null;
   deny: boolean; byName: boolean; futureFields: boolean; confirmTarget?: boolean;
 }
 export interface AgentDecision {
   client: string; connection: string; read: AgentRead; visible: boolean;
-  connected: boolean; unknown: boolean; source: string; reason: string; verified: boolean;
+  source: string; reason: string; verified: boolean;
 }
 export interface AgentRules { revision: number; rules: AgentRule[]; decisions: AgentDecision[] }
 export type AgentWritePolicy = 'disabled' | 'confirm' | 'allow';
@@ -144,7 +144,6 @@ export interface GroupSelection {
 }
 export interface MemberChange { connection: string; before: Access; after: Access; write: AgentWritePolicy; changed: boolean }
 export interface ScopePolicySnapshot { settings: AgentPolicy; parentSettings: AgentPolicy; revision: number; followsParent: boolean; parentRevision: number; parentScopeId: string }
-export interface ConnectionRule { revision: number; access: Access | null }
 export interface PolicyImpact { client: string; connection: string; action: string; objects: string[] }
 export interface ClientInfo {
   id: string; name: string; note: string; paused: boolean; generation: number; expiresAt: number | null;
@@ -310,10 +309,9 @@ export const api = {
   agentRules: () => invoke<AgentRules>('agent_rules'),
   changeAgentRule: (rule: AgentRule, revision: number, apply: boolean) => invoke<AgentRules>('change_agent_rule', {rule, revision, apply}),
   changePolicy: (settings: AgentPolicy, revision: number, apply: boolean) => invoke<PolicyImpact[]>('change_agent_policy', { settings, revision, apply }),
-  changeRule: (connection: string, target: string, rule: ConnectionRule, apply: boolean) => invoke<PolicyImpact[]>('change_connection_rule', { connection, target, rule, apply }),
-  scopePolicy: (client: string, scopeType: 'group' | 'connection', scopeId: string) => invoke<ScopePolicySnapshot>('agent_scope_policy', { client, scopeType, scopeId }),
+  scopePolicy: (client: string, scopeType: 'connection', scopeId: string) => invoke<ScopePolicySnapshot>('agent_scope_policy', { client, scopeType, scopeId }),
   changeGroupMembers: (selection: GroupSelection, apply: boolean) => invoke<MemberChange[]>('change_group_members', { selection, apply }),
-  changeScopePolicy: (client: string, scopeType: 'group' | 'connection', scopeId: string, update: { settings: AgentPolicy; revision: number; followsParent: boolean; parentRevision: number; parentScopeId: string; targetRevision?: string }) => invoke<number>('change_agent_scope_policy', { client, scopeType, scopeId, update }),
+  changeScopePolicy: (client: string, scopeType: 'connection', scopeId: string, update: { settings: AgentPolicy; revision: number; followsParent: boolean; parentRevision: number; parentScopeId: string; targetRevision?: string }) => invoke<number>('change_agent_scope_policy', { client, scopeType, scopeId, update }),
   manageClient: ({id,generation}: ClientInfo, action: 'pause' | 'resume' | 'rotate' | 'revoke', expiresAt?: number) => invoke<void>('manage_agent_client', { id, generation, action, expiresAt }),
   issueAgentKey: (name: string, intent: string, expiresAt?: number, note?: string) => invoke<{id:string}>('issue_agent_key', {name, intent, expiresAt, note}),
   updateAgentKey: ({id,generation}: ClientInfo, name: string, note: string, expiresAt?: number) => invoke<void>('update_agent_key', {id,generation,name,note,expiresAt}),

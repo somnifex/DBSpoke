@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Plug, RefreshCw } from 'lucide-react';
+import { CircleAlert, CircleCheck, CircleDashed, Plug, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage } from './errorMessage';
 
@@ -9,7 +9,7 @@ const description: Record<Status, string> = {
   connected: '本窗口已连接',
   disconnected: '本窗口未连接',
   unknown: '本窗口连接状态未知，请重新连接',
-  unverified: '重连成功，当前平台或驱动无法提供 MCP 在线证明',
+  unverified: '连接检查成功',
 };
 
 // 只读取 Rust 会话状态。切换标签、关闭侧栏、托盘隐藏或前端计时器暂停均不续租或断开。
@@ -76,18 +76,19 @@ export function DesktopConnection({ id, revision, refresh }: { id: string; revis
   }
 
   const initial = status === 'disconnected';
+  const StateIcon = error || status === 'unknown' ? CircleAlert : status === 'connected' || status === 'unverified' ? CircleCheck : CircleDashed;
   const Icon = initial ? Plug : RefreshCw;
   return <div className="connection-tools">
     <button type="button" disabled={!status || status === 'connecting' || closing}
-      title="建立本窗口的桌面会话，适用于 MCP 的「仅桌面已连接」范围" onClick={() => void change(false)}>
+      title="连接并刷新当前数据源" onClick={() => void change(false)}>
       <Icon size={14} aria-hidden="true"/>{initial ? '连接' : '重新连接'}
     </button>
     <button type="button" disabled={!status || initial || status === 'unverified' || closing}
       title="只断开本窗口的桌面会话，不关闭查询标签、事务或其他窗口" onClick={() => void change(true)}>
       {status === 'connecting' ? '取消' : '断开'}
     </button>
-    <p role="status" className={error ? 'error' : undefined}>
-      {closing ? '正在断开…' : error || (status ? description[status] : '正在核实本窗口连接…')}
+    <p role="status" data-state={closing || error ? undefined : status} className={error ? 'error' : undefined}>
+      <StateIcon size={13} aria-hidden="true"/>{closing ? '正在断开…' : error || (status ? description[status] : '正在核实本窗口连接…')}
     </p>
   </div>;
 }

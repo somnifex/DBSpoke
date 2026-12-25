@@ -71,10 +71,10 @@ fn rejected(response: &Value) {
     );
 }
 
-fn key_visibility(store: &Store, client: &str, mode: Option<Mode>) {
+fn shared_visibility(store: &Store, mode: Option<Mode>) {
     let rule = Rule {
-        client: Some(client.into()),
-        kind: "key".into(),
+        client: None,
+        kind: "global".into(),
         id: String::new(),
         visible: mode.map(|mode| Selection {
             mode,
@@ -489,8 +489,14 @@ async fn client_policy() {
     #[cfg(windows)]
     {
         use dbspoke_core::agent::desktop;
-        key_visibility(&store, &id, Some(Mode::Connected));
-        assert_empty_scope(&mut first).await;
+        assert_eq!(
+            data(
+                &first
+                    .call("list_connections", json!({"view":"connected"}))
+                    .await
+            )["connections"],
+            json!([])
+        );
         let mut session = Box::pin(desktop::Session::open(&store, &a.id, a.revision().unwrap()))
             .await
             .unwrap()
@@ -523,13 +529,12 @@ async fn client_policy() {
                 .unwrap()
                 .unwrap();
         let _lease = replacement.activate(&store, "stdio-window").unwrap();
-        business_error(&first.call("read_records", next).await);
+        assert!(data(&first.call("read_records", next).await)["rows"].is_array());
         assert_eq!(
             data(&first.call("read_records", request(&a.id)).await)["rows"][0][0]["value"],
             "1"
         );
         desktop::disconnect(&store, "stdio-window", None).unwrap();
-        key_visibility(&store, &id, None);
     }
     let first_scope = store.agent_scope_policy(&id, "connection", &a.id).unwrap();
     let mut first_settings = first_scope.settings.clone();
@@ -603,10 +608,10 @@ async fn client_policy() {
     next["cursor"] = data(&second.call("read_records", request(&a.id)).await)["nextCursor"].clone();
     assert!(next["cursor"].is_string());
     let original_generation = generation();
-    key_visibility(&store, &id, Some(Mode::None));
+    shared_visibility(&store, Some(Mode::None));
     assert_empty_scope(&mut first).await;
     business_error(&second.call("read_records", next.clone()).await);
-    key_visibility(&store, &id, None);
+    shared_visibility(&store, None);
     assert_eq!(generation(), original_generation);
     business_error(&second.call("read_records", next.clone()).await);
     next["cursor"] = data(&second.call("read_records", request(&a.id)).await)["nextCursor"].clone();
@@ -2981,17 +2986,17 @@ fn quote_mysql(name: &str) -> String {
     )
 }
 
-// MCP-10：配对和驱动握手都不能代替窗口激活，断开后同一 stdio 会话必须立即失去读取资格。
+// MCP-10：配对和驱动握手都不能代替窗口激活，在线视图不改变读取资格。
 #[cfg(windows)]
 async fn check_network_presence(
     store: &Store,
     profile: &dbspoke_core::Profile,
-    key: &str,
+    _key: &str,
     client: &mut Client,
     query: &Value,
 ) {
     use dbspoke_core::agent::desktop;
-    key_visibility(store, key, Some(Mode::Connected));
+
     let mut session = Box::pin(desktop::Session::open(
         store,
         &profile.id,
@@ -3000,8 +3005,15 @@ async fn check_network_presence(
     .await
     .unwrap()
     .unwrap();
-    assert_empty_scope(client).await;
-    business_error(&client.call("read_records", query.clone()).await);
+    assert_eq!(
+        data(
+            &client
+                .call("list_connections", json!({"view":"connected"}))
+                .await
+        )["connections"],
+        json!([])
+    );
+    assert!(data(&client.call("read_records", query.clone()).await)["rows"].is_array());
 
     let _lease = session.activate(store, "network-window").unwrap();
     session.renew(store).await.unwrap();
@@ -3017,9 +3029,15 @@ async fn check_network_presence(
     assert!(!page["rows"].as_array().unwrap().is_empty());
 
     desktop::disconnect(store, "network-window", Some(&profile.id)).unwrap();
-    assert_empty_scope(client).await;
-    business_error(&client.call("read_records", query.clone()).await);
-    key_visibility(store, key, None);
+    assert_eq!(
+        data(
+            &client
+                .call("list_connections", json!({"view":"connected"}))
+                .await
+        )["connections"],
+        json!([])
+    );
+    assert!(data(&client.call("read_records", query.clone()).await)["rows"].is_array());
 }
 
 #[tokio::test]

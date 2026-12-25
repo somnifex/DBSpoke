@@ -8,7 +8,16 @@
 
 .search-workbench { min-width: 0; container: source / inline-size; }
 .search-workbench > .search-bar { gap: 8px; }
-.search-workbench .native-header { margin-bottom: 12px; }
+.search-workbench .native-header { margin-bottom: 12px; padding-block: 8px; gap: 8px; }
+.search-workbench .native-header label, .field-browser th { font-weight: 600; }
+.search-workbench .native-header :is(select,input) { font-weight: 400; }
+.search-workbench :is(.view-switch,.message-tabs) { gap: 4px; }
+.search-workbench :is(.view-switch [aria-pressed=true],.message-tabs [aria-selected=true]) { background: var(--panel); }
+.search-workbench :is(.message-list,.field-browser) tbody tr:not([data-current]):hover,
+.redis-rows li:focus-within, .redis-rows li:hover { background: var(--panel); }
+.search-workbench .message-list [data-current] button { font-weight: 600; }
+.search-workbench .message-list [data-current] { background: var(--selected); }
+.search-workbench :is(.message-list,.field-structure) td { border-color: var(--grid-rule); }
 .search-workbench .native-heading { margin-block: 8px 12px; gap: 4px 10px; }
 .native-heading .document-key { margin-inline-start: auto; user-select: text; }
 .data-name { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
@@ -24,7 +33,7 @@
 .search-workbench .workbench-feedback:has(button) { border-radius: 0; }
 .search-workbench .workbench-feedback, .record-controls { font-variant-numeric: tabular-nums; }
 .search-workbench .native-empty { padding: clamp(24px, 7vh, 72px) 8px; }
-.search-workbench .native-empty strong { font-size: var(--ui-font, 14px); font-weight: 500; color: var(--muted); }
+.search-workbench .native-empty strong { font-size: var(--ui-font, 14px); font-weight: 600; color: var(--ink); }
 .search-workbench .fields-toggle { width: auto; padding-inline-end: 8px; }
 .search-workbench .field-structure { border-inline: 0; }
 .search-workbench .field-structure :is(th, td):last-child { border-right: 0; }
@@ -62,7 +71,7 @@
 .record-controls > span { color: var(--muted); }
 .record-controls > button:last-child { margin-inline-start: auto; }
 .search-records li:not(.native-empty) { align-items: center; flex-wrap: wrap; gap: 2px 4px; padding-block: 3px; }
-.search-records li:not(.native-empty):hover { background: var(--panel); }
+.search-records li:not(.native-empty):is(:hover,:focus-within) { background: var(--panel); }
 .search-records .search-document { flex: 1 1 180px; font-size: 13px; }
 .search-records .record-summary { padding-block: 5px; }
 .record-inspector > input { width: 100%; min-height: 32px; padding-inline: 8px; }

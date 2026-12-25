@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type InputHTMLAttributes } from 'react';
-import { Bot, ChevronRight, Eye, EyeOff, FolderOpen, Search, X } from 'lucide-react';
+import { ChevronRight, Eye, EyeOff, FolderOpen, Search, X } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { confirmAction } from './confirmAction';
 import { SearchInput } from './SearchInput';
@@ -35,11 +35,8 @@ function category(id: AdapterId) {
   return '关系型与分析';
 }
 
-export function ProfileDialog({ profile, adapters, close, saved, removed, reload, label, defaultReadOnly = false, samplePath = '', openAgent, agentLoad, suspended, refreshed }: {
-  suspended?: boolean;
+export function ProfileDialog({ profile, adapters, close, saved, removed, reload, label, defaultReadOnly = false, samplePath = '', refreshed }: {
   refreshed?: boolean;
-  openAgent?: (profile: Profile) => void;
-  agentLoad?: 'failed' | 'loading';
   samplePath?: string;
   label?: ConnectionLabel;
   defaultReadOnly?: boolean;
@@ -53,7 +50,7 @@ export function ProfileDialog({ profile, adapters, close, saved, removed, reload
   const dialog = useRef<HTMLDialogElement>(null);
   const [input, setInput] = useState<ProfileInput>(() => profile ?? { name: samplePath ? '示例订单' : '', path: samplePath, readOnly: defaultReadOnly, fileDriver: 'sqlite' });
   const [choosing, setChoosing] = useState(!profile && !samplePath);
-  const [meta, setMeta] = useState<ConnectionLabel>(label ?? { group: '', environment: '', favorite: false });
+  const [meta, setMeta] = useState<ConnectionLabel>(label ?? { environment: '', favorite: false });
   const [agentGroups, setAgentGroups] = useState<AgentGroup[]>([]);
   const [agentGroup, setAgentGroup] = useState(profile?.groupId ?? '');
   const [groupsFailed, setGroupsFailed] = useState(false);
@@ -174,21 +171,11 @@ export function ProfileDialog({ profile, adapters, close, saved, removed, reload
   const original = useRef(snapshot);
   const dirty = original.current !== snapshot;
   const showRefresh = refreshed && !dirty && !status && !busy && !confirmRemove;
-  const returningFromAgent = useRef(refreshed);
   useEffect(() => {
-    if (suspended) {
-      setConfirmRemove(false);
-      returningFromAgent.current = true;
-      return;
-    }
     const node = dialog.current!;
     node.showModal();
-    if (returningFromAgent.current) {
-      node.querySelector<HTMLButtonElement>('.open-agent')?.focus();
-      returningFromAgent.current = false;
-    }
     return () => node.close();
-  }, [suspended]);
+  }, []);
   useEffect(() => {
     if (!refreshed) dialog.current?.querySelector<HTMLInputElement>(choosing ? '.source-chooser input' : '#connection-name')?.focus({ preventScroll: true });
     dialog.current?.querySelector('.dialog-fields')?.scrollTo(0,0);
@@ -290,6 +277,8 @@ export function ProfileDialog({ profile, adapters, close, saved, removed, reload
         }
         const revision = profile?.sqlRevision ?? profile?.searchRevision ?? profile?.redisRevision;
         if (profile && !revision) throw Error('连接已更改，请重新加载');
+        if ((profile?.groupId ?? '') !== agentGroup && !await confirmAction('确认连接分组',
+          '保存后将按「' + (agentGroups.find(group=>group.id===agentGroup)?.name ?? '未分组') + '」的 MCP 权限重新计算所有密钥的访问范围。', '保存连接')) return;
         const save = {
           id: id ?? creationId, groupId: agentGroup || null,
           previous: profile ? { name: profile.name, groupId: profile.groupId, revision: revision! } : null,
@@ -310,7 +299,7 @@ export function ProfileDialog({ profile, adapters, close, saved, removed, reload
           if (!found) throw error;
           savedProfile = found;
         }
-        saved(savedProfile, { ...meta, group: meta.group.trim(), environment: meta.environment.trim() },
+        saved(savedProfile, { ...meta, environment: meta.environment.trim() },
           !!samplePath && driver === 'sqlite' && input.path === samplePath);
       });
     }}>
@@ -406,11 +395,8 @@ export function ProfileDialog({ profile, adapters, close, saved, removed, reload
           </section>)}
         </div> : <>
         <div className="change-title"><strong>{adapters.find(a=>a.id===driver)?.label ?? driver}</strong>
-          {profile && openAgent && <button type="button" className="bordered open-agent" aria-describedby={showRefresh ? 'profile-refreshed' : undefined}
-            title={dirty ? '请先保存连接' : undefined} disabled={dirty || busy || agentLoad === 'loading'} onClick={() => openAgent(profile)}><Bot size={15}/>{agentLoad === 'loading' ? '正在打开…' : 'MCP 权限'}</button>}
           {!profile && !samplePath && <button type="button" onClick={() => {setChoosing(true);setStatus('');}}>更换数据源</button>}
         </div>
-        {agentLoad === 'failed' && <p className="error" role="alert">MCP 权限加载失败</p>}
         {samplePath && <p className="muted">示例文件已创建</p>}
         <label>连接名称 <input id="connection-name" required maxLength={100} value={input.name} onChange={(event) => update({ name: event.target.value })} /></label>
         {search ? <>
@@ -536,14 +522,14 @@ export function ProfileDialog({ profile, adapters, close, saved, removed, reload
         </div>
         </>}
         {driver === 'tidb' && input.readOnly && <p>只读快照时间约为会话开始前 1 秒</p>}
-        <p id="mcp-group-hint">MCP 分组影响密钥权限，保存后按新分组规则生效。侧栏分组仅用于整理连接。</p>
-        <label>MCP 分组<select aria-describedby="mcp-group-hint" disabled={groupsFailed} value={agentGroup} onChange={(event) => setAgentGroup(event.target.value)}>
+        <p id="mcp-group-hint">分组同时用于整理连接和继承 MCP 权限。</p>
+        <label>分组<select aria-describedby="mcp-group-hint" disabled={groupsFailed} value={agentGroup} onChange={(event) => setAgentGroup(event.target.value)}>
           <option value="">不加入分组</option>
           {agentGroup && !agentGroups.some(group => group.id === agentGroup) && <option value={agentGroup}>原分组（未加载）</option>}
           {agentGroups.map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}
         </select></label>
         {groupsFailed && <div role="alert">分组加载失败 <button type="button" onClick={() => void loadGroups()}>重试</button></div>}
-        <div className="connection-meta"><label>侧栏分组<input value={meta.group} placeholder="未分组" maxLength={40} onChange={e => setMeta({...meta,group:e.target.value})}/></label>
+        <div className="connection-meta">
           <label>环境<input list="environments" value={meta.environment} maxLength={24} onChange={e => setMeta({...meta,environment:e.target.value})}/></label>
           <datalist id="environments">{['本地','开发','测试','预发布','生产'].map(env => <option key={env}>{env}</option>)}</datalist>
           <label className="check"><input type="checkbox" checked={meta.favorite} onChange={e => setMeta({...meta,favorite:e.target.checked})}/>收藏</label>

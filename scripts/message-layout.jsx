@@ -15,9 +15,10 @@ const profile = { id:'mq', name:'订单消息 · 上海', readOnly:false, search
 let reads = 0, writes = 0, finish;
 mockIPC(async (cmd,args) => {
   switch (cmd) {
+    case 'list_agent_groups': return [];
     case 'list_profiles': return [profile];
     case 'list_adapters': return [{id:'rocketmq', label:'RocketMQ'}];
-    case 'load_preferences': return {revision:0, preferences:{...(await import('../src/preferences')).defaults, theme, labels:{mq:{environment:'生产',favorite:false,group:''}}}};
+    case 'load_preferences': return {revision:0, preferences:{...(await import('../src/preferences')).defaults, theme, labels:{mq:{environment:'生产',favorite:false}}}};
     case 'configure_tray': return;
     case 'save_preferences': return args.revision + 1;
     case 'search_indexes': return page([topic,'orders_confirmed','orders_shipped'].map(uid => ({uid})));

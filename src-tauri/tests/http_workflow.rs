@@ -42,10 +42,10 @@ fn rejected(value: &Value) -> bool {
     value.get("error").is_some() || value["result"]["isError"] == true
 }
 
-fn key_visibility(store: &Store, client: &str, mode: Option<Mode>) {
+fn shared_visibility(store: &Store, mode: Option<Mode>) {
     let rule = Rule {
-        client: Some(client.into()),
-        kind: "key".into(),
+        client: None,
+        kind: "global".into(),
         id: String::new(),
         visible: mode.map(|mode| Selection {
             mode,
@@ -471,7 +471,7 @@ async fn workflow() {
     };
     // 可见范围改变不重置凭据。恢复后只允许重新读取首页，不能复用旧许可。
     let original_generation = generation();
-    key_visibility(&store, &key.id, Some(Mode::None));
+    shared_visibility(&store, Some(Mode::None));
     let (code, empty) = request(port, &key.token, "", tool("list_connections", json!({}))).await;
     assert_eq!(code, 200);
     assert!(!rejected(&empty));
@@ -481,7 +481,7 @@ async fn workflow() {
     );
     assert_eq!(empty["result"]["structuredContent"]["complete"], true);
     business_error(&request(port, &key.token, "", page.clone()).await.1);
-    key_visibility(&store, &key.id, None);
+    shared_visibility(&store, None);
     assert_eq!(generation(), original_generation);
     business_error(&request(port, &key.token, "", page.clone()).await.1);
     let mut page = page;

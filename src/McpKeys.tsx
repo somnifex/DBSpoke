@@ -21,11 +21,11 @@ export function keyGrants(data: AgentData, item: ClientInfo) {
   return {saved, visible, label:visible ? `${visible.length} 个可见` : '待核实'};
 }
 
-export function Modal({title, close, children, panel = false}: {title: string; close: () => void; children: ReactNode; panel?: boolean}) {
+export function Modal({title, close, children, panel = false, busy = false}: {title: string; close: () => void; children: ReactNode; panel?: boolean; busy?: boolean}) {
   const { dialog, headingId } = useDraftDialog(true);
   return <dialog className={'mcp-modal' + (panel ? ' mcp-drawer' : '')} ref={dialog} aria-labelledby={headingId}
-    onCancel={e => { e.preventDefault(); e.stopPropagation(); close(); }}>
-    <header className="dialog-header"><h2 id={headingId}>{title}</h2><button className="icon" aria-label={'关闭' + title} onClick={close}><X size={16}/></button></header>
+    onCancel={e => { e.preventDefault(); e.stopPropagation(); if (!busy) close(); }}>
+    <header className="dialog-header"><h2 id={headingId}>{title}</h2><button className="icon" aria-label={'关闭' + title} disabled={busy} onClick={close}><X size={16}/></button></header>
     {children}
   </dialog>;
 }
@@ -138,7 +138,7 @@ export function KeyActions({item,manage,open}: {item:ClientInfo;manage:ManageKey
   const expired = keyState(item)==='已过期';
   return <>{open && <>
     <button onClick={() => open(item,'configuration')}><Plug size={15}/>接入配置</button>
-    <button onClick={() => open(item,'permissions')}><Database size={15}/>数据库权限</button>
+    <button onClick={() => open(item,'permissions')}><Database size={15}/>有效权限</button>
     <button onClick={() => open(item,'activity')}><History size={15}/>调用记录</button>
   </>}
     <button className="edit-key" onClick={() => manage(item,'edit')}><Pencil size={15}/>编辑密钥</button>
@@ -225,7 +225,7 @@ export function Configuration({item,data,http,update,settings,reload,authorize}:
     <div className="mc-row mc-heading"><h3>接入诊断</h3><button className="bordered" disabled={busy} onClick={()=>void diagnose()}><RefreshCw size={14}/>重新检测</button></div>
     <div className="mc-row"><span>{stdio?'stdio 命令':'本机 HTTP'}</span>{stdio ? command?'已就绪':pathError || '读取中…' : http?.error || (!http?'状态未知':http.checked?'接口检测通过':http.running?'运行中':'已关闭')}</div>
     <div className="mc-row" role="status"><span>本机密钥认证</span>{keyState(item)!=='有效'?keyState(item):data.policy.settings.paused?'全局已暂停':checked}</div>
-    <div className="mc-row"><span>数据库授权</span>{visible?.length ?? '未知'} 个可见 / {saved.length} 份精确清单{!saved.length && <button className="bordered" onClick={authorize}>添加精确授权</button>}</div>
+    <div className="mc-row"><span>数据库授权</span>{visible?.length ?? '未知'} 个可见 / {saved.length} 份精确清单{!saved.length && <button className="bordered" onClick={authorize}>查看有效权限</button>}</div>
     <div className="mc-row"><span>最近成功调用</span>{item.lastSuccess ? new Date(item.lastSuccess*1000).toLocaleString():'暂无成功记录'}</div>
   </div>;
 }

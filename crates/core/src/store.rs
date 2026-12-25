@@ -319,8 +319,10 @@ impl Store {
 
     pub fn create_agent_group(&self, name: &str) -> Result<AgentGroup> {
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > 100 {
-            return Err(Error::Invalid("分组名称须为 1 至 100 个字符".into()));
+        if name.is_empty() || name == "未分组" || name.chars().count() > 100 {
+            return Err(Error::Invalid(
+                "分组名称须为 1 至 100 个字符，不能使用「未分组」".into(),
+            ));
         }
         let id = uuid::Uuid::new_v4().to_string();
         let mut db = self.db()?;
@@ -339,8 +341,10 @@ impl Store {
 
     pub fn rename_agent_group(&self, id: &str, name: &str, revision: i64) -> Result<()> {
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > 100 {
-            return Err(Error::Invalid("分组名称须为 1 至 100 个字符".into()));
+        if name.is_empty() || name == "未分组" || name.chars().count() > 100 {
+            return Err(Error::Invalid(
+                "分组名称须为 1 至 100 个字符，不能使用「未分组」".into(),
+            ));
         }
         let mut db = self.db()?;
         let db = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -467,7 +471,7 @@ impl Store {
 
     fn initialized(db: &Connection) -> Result<bool> {
         Ok(db.query_row(
-            "SELECT application_id = 0x44425350 AND user_version = 2
+            "SELECT application_id = 0x44425350 AND user_version = 3
             FROM pragma_application_id, pragma_user_version",
             [],
             |row| row.get(0),

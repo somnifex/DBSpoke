@@ -8,7 +8,8 @@ import { SearchInput } from './SearchInput';
 const actions = { readOnly: '允许只读', deny: '禁止访问', copy: '代入分组配置', follow: '恢复跟随分组' };
 const writeNames = { disabled: '禁写', confirm: '写入需确认', allow: '写入免确认' };
 
-export function GroupMembers({ group, profiles, client, stateRevision, disabled, paused, run, reload }: {
+export function GroupMembers({ edit, group, profiles, client, stateRevision, disabled, paused, run, reload }: {
+  edit: (profiles: AgentProfile[]) => void;
   group: AgentGroup;
   profiles: AgentProfile[];
   client: ClientInfo;
@@ -80,8 +81,8 @@ export function GroupMembers({ group, profiles, client, stateRevision, disabled,
       ))) return;
       const result = await api.changeGroupMembers(request, true);
       setSelection(new Map());
-      setNotice('已保存 ' + result.filter(p => p.changed).length + ' 个连接的配置。');
       await reload();
+      setNotice('已保存 ' + result.filter(p => p.changed).length + ' 个连接的配置。');
     } catch (error) {
       setFailure(String(error) + ' 请核对当前权限后重新预览。');
       await reload();
@@ -105,6 +106,7 @@ export function GroupMembers({ group, profiles, client, stateRevision, disabled,
       <p role="status">密钥「{client.name}」 · 已选 {selected.length} / {members.length}{hidden > 0 && ' · 筛选隐藏 ' + hidden}。</p>
       <div className="member-tools">
         {paused && <small>全局访问已暂停。可编辑恢复后生效的配置。</small>}
+        <button type="button" className="bordered" disabled={disabled || !selected.length || members.length !== group.connections} onClick={()=>edit(selected)}>逐个编辑精确授权</button>
         {(Object.keys(actions) as GroupSelection['action'][]).map(action => <button key={action} type="button" className="bordered" data-action={action}
           disabled={disabled || !selected.length || members.length !== group.connections} onClick={() => void run(() => change(action))}>{actions[action]}</button>)}
       </div>

@@ -14,23 +14,23 @@
 | SET-01、UI-01 至 UI-04 | 切换主题、重启、缩窄窗口。检查标题栏、首页和关于页标志，键盘焦点、输入法选词、长表单编辑和新增行的滚动位置。设置搜索与切换保留草稿。 |
 | SET-02、UI-05 | 按[启动与后台运行专项](#启动与后台运行)检查登录启动、静默去重、关闭行为、托盘恢复、审批和完全退出。另行记录真实系统场景的结果。 |
 | SRC-01 | 按[数据源分类](#数据源验证)和实测版本验证真实实例，各项读写、事务和限制分别登记。 |
-| MCP-01 至 MCP-10、AI-01 | 从桌面签发密钥，通过 HTTP 和 stdio 验证[四层动态授权](#动态授权验收mcp-0110ai-01)、审批与撤销。分别核对连接可见范围和操作范围，验证桌面已连接状态及失效处理。核对安装目录中的 Skill 与实际工具。 |
+| MCP-01 至 MCP-10、AI-01 | 从「设置 → MCP」签发密钥，通过 HTTP 和 stdio 验证[共享范围和精确授权](#动态授权验收mcp-0110ai-01)、审批与撤销。分别核对连接可见范围和操作范围，验证在线视图及其失效处理不改变授权。核对安装目录中的 Skill 与实际工具。 |
 | REL-01 | 以同一份正式 NSIS 安装包完成安装、主流程、双客户端、许可与卸载检查。 |
 
 ## 动态授权验收（MCP-01–10、AI-01）
 
 | 需求 | 验收重点 |
 | --- | --- |
-| SET-01、MCP-03/07 | 新建格式 2 工作区，拒开旧格式且不改原文件。用两把密钥和 110 个 SQLite 连接核对稀疏跟随、增删移动、复制隔离、两类否决、空范围和离线仅列出。 |
+| SET-01、MCP-03/07 | 新建格式 3 工作区，拒开格式 1 和 2 且不改原文件。用两把密钥和 110 个 SQLite 连接核对稀疏跟随、增删移动、复制隔离、两类否决、空范围和离线时按原授权读取。 |
 | CON-01、MCP-10 | 对照 HTTP 与独立 stdio 的本地发现。验证双窗口、退出、休眠、迟到续租、快速重连和目标 A→B→A 后的会话及目标代次。 |
 | MCP-01/02/04/08/09 | 对照八个工具、隐藏与不存在、对象绑定、失效游标和未知状态。验证审批后撤销、提交前复核及过期、回执丢失与交付前复核。 |
-| UI-03、MCP-05/06、AI-01 | 浏览器核对双向管理、模拟、动态预览、旧草稿、键盘与双主题。实装核对随附 Skill。 |
+| UI-03、MCP-05/06、AI-01 | 浏览器核对设置、侧栏统一分组、密钥视角、模拟、动态预览、旧草稿、键盘与双主题。实装核对随附 Skill。 |
 | REL-01 | 在隔离环境检查后，用同一候选包另验 [Codex 和另一款客户端](#外部客户端复现)。没有记录的场景均待验。 |
 
-### MCP 工作区
+### MCP 设置和侧栏权限
 
 1. MCP-04：先验证凭据库保存、重复复制、重置失败回滚、暂停、撤销和并发变更。使用隔离工作区和测试密钥。
-2. UI-03、MCP-01/03/06/07：从标题栏和设置进入，创建两把密钥，按密钥与按连接反查，切换后不得串用；区分服务、认证和授权。核对原查询标签不丢失。
+2. UI-03、MCP-01/03/06/07：从设置创建两把密钥，按密钥查看有效权限，从侧栏分组和连接菜单编辑例外。切换后不得串用。区分服务、认证和授权。核对原查询标签不丢失。
 3. MCP-05/08/09：单连接、跨连接选择、对象三态、字段范围、按名称确认、取消和过期预览、审批与脱敏记录。覆盖 1280×820、740×480、深浅主题与键盘；宽窗检查高级设置右栏不挤压对象/字段选择，窄窗检查折叠后模板、限制与撤销草稿均可操作。实装按[外部客户端复现](#外部客户端复现)另验。
 
 ## 启动与后台运行
@@ -67,7 +67,7 @@ cargo test -p dbspoke-core --locked --test network_workflow -- --ignored --list
 - MySQL 8.4.11：`reads_mysql_records_over_stdio`，`DBSPOKE_TEST_MYSQL_STDIO_PORT`。MariaDB 11.4.9：`reads_mariadb_records_over_stdio`，`DBSPOKE_TEST_MARIADB_STDIO_PORT`。分别通过对应的 `DBSPOKE_TEST_MYSQL_ADMIN_PASSWORD` 或 `DBSPOKE_TEST_MARIADB_ADMIN_PASSWORD` 提供临时管理员密码。已分开验证缺少 PROCESS、非 InnoDB 拒绝查询、分区变更失效、同名重建后重新配对。
 - 三库均验证：缺复合主键 `shard` 不可授权查询；完整主键也不能授予账号无权读取的 `private_note`；主键可参与稳定分页而不必出现在投影中；账号可读但未授给 MCP 的 `internal_rank` 不得用于筛选或排序；授权撤销后旧会话不可继续访问。本记录不扩大写入或 TLS 声明。
 
-MCP-10 增量复验：用 `cargo test --locked -p dbspoke --test stdio_workflow --no-run -j 2` 更新测试驱动，仍由 `DBSPOKE_TEST_PACKAGED_MCP` 指向同一包实装的 Release 程序。三项在 Windows 增加 `check_network_presence`：将 Key 可见范围限制为已连接，Rust 桌面驱动已握手但尚未激活时，默认、`saved` 和 `connected` 三种列表均为空，读取失败；激活并续期后仅列出目标连接，读取有记录；断开该窗口后同一 stdio 会话重新验证三种空列表与读取拒绝。三库均通过（`installed-presence2.log`），未据此声明其他兼容库、HTTP 或实际系统休眠已验。前次误用已卸载目录导致 PostgreSQL 测试启动子进程失败（`pg-presence.log`），未计入通过。
+MCP-10 增量复验：用 `cargo test --locked -p dbspoke --test stdio_workflow --no-run -j 2` 更新测试驱动，仍由 `DBSPOKE_TEST_PACKAGED_MCP` 指向同一包实装的 Release 程序。格式 3 下三库均用 `check_network_presence` 复核。激活前和断开后，在线列表为空，已授权记录仍可读取。激活后在线列表出现目标连接。以下为格式 2 历史结果。当时将 Key 可见范围限制为已连接，Rust 桌面驱动已握手但尚未激活时，默认、`saved` 和 `connected` 三种列表均为空，读取失败；激活并续期后仅列出目标连接，读取有记录；断开该窗口后同一 stdio 会话重新验证三种空列表与读取拒绝。三库均通过（`installed-presence2.log`），未据此声明其他兼容库、HTTP 或实际系统休眠已验。前次误用已卸载目录导致 PostgreSQL 测试启动子进程失败（`pg-presence.log`），未计入通过。
 
 #### MySQL 默认数据库
 
@@ -75,7 +75,7 @@ MySQL Community Server 8.4.13（Debian WSL2 上的隔离 Docker 容器），Wind
 
 2026-12-24，Windows 11 x64 10.0.26300，SQLx MySQL 0.9.1，官方 MySQL Community Server 8.4.11 Windows 便携版。WSL 再次返回 `Wsl/Service/HCS_E_CONNECTION_TIMEOUT`，改用已核对 Oracle 签名的 `mysqld.exe`，新数据目录、随机回环端口、关闭 MySQL X、不注册系统服务。临时账号 `probe` 仅有 `dbspoke_ui` 权限。上方核心用例通过，另用独立连接读回主键 1（`target/rc-check-6Imswi/mysql-native.log`）。
 
-在同一空库夹具另建 `verify_rows(id INT PRIMARY KEY, note VARCHAR(40) NOT NULL)` 并插入 `(1,'initial')`。从桌面分别新建无默认库和固定 `dbspoke_ui` 的连接，测试、保存、重新连接并浏览对象。无默认库应提示无法提供在线证明，租约数为 0，查询标签选择库；固定库主动连接、断开、重连后有 1 条租约。两条路径均运行 `SELECT DATABASE() AS dbname, id, note FROM verify_rows;`。固定库导出完整 CSV，核对表头及唯一数据行；网格预览、提交 `updated`，重开后以保存的凭据连接，核对两条历史及新值。删除两条测试连接，独立客户端回读后关闭实例。调试版通过，见 `mysql-native-ui4.log`；前几轮定位 TLS、无默认库的在线状态、未筛选导出是否有范围弹窗的预期均已修正，保留原日志。仅覆盖本机回环、禁用 TLS 的桌面路径。
+在同一空库夹具另建 `verify_rows(id INT PRIMARY KEY, note VARCHAR(40) NOT NULL)` 并插入 `(1,'initial')`。从桌面分别新建无默认库和固定 `dbspoke_ui` 的连接，测试、保存、重新连接并浏览对象。无默认库应显示「连接检查成功」，租约数为 0，查询标签选择库；固定库主动连接、断开、重连后有 1 条租约。两条路径均运行 `SELECT DATABASE() AS dbname, id, note FROM verify_rows;`。固定库导出完整 CSV，核对表头及唯一数据行；网格预览、提交 `updated`，重开后以保存的凭据连接，核对两条历史及新值。删除两条测试连接，独立客户端回读后关闭实例。调试版通过，见 `mysql-native-ui4.log`；前几轮定位 TLS、无默认库的在线状态、未筛选导出是否有范围弹窗的预期均已修正，保留原日志。仅覆盖本机回环、禁用 TLS 的桌面路径。
 
 #### PostgreSQL 列权限
 
@@ -160,6 +160,44 @@ MongoDB 用嵌套文档和长整数验证原生类型、集合 UUID 及重建失
 | 填写需求编号和类型 ID | 提交或候选包版本及校验值 | 系统版本和架构 | 精确版本 | 脱敏的命令或操作步骤 | 可观察的通过条件 | 通过、部分通过、失败或待验证 | 测试文件、输出或界面记录 |
 
 ## 实测记录
+
+### 2026-12-25 工作台前端交互与视觉优化
+
+需求 UI-01 至 UI-04、SET-01。Windows x64 10.0.26300、WebView2 159.0.4402.78、Node 24.21.0、Chrome 159.0.8154.113。浏览器使用本地编译前端和合成数据。桌面流程使用独立格式 3 测试工作区。
+
+| 验收入口 | 结果与本轮证据 |
+| --- | --- |
+| npm run build、npm test | TypeScript 与 Vite 构建成功，48 项单测通过。主包超过 500 kB 的构建提示仍在。见 target/ui-build3.log、target/ui-test2.log。 |
+| npm run test:workbench | 默认浏览器入口 39 项通过。见 target/ui-workbench2.log。 |
+| 完整工作台布局 | 86 项通过，覆盖两种窗口尺寸和主题、SQL、首页、设置、选源、快速查找、MCP 各入口与权限流程、目录和会话。RocketMQ 消息、目录和字段 24 组通过。见 target/ui-layout2.log。首次对照发现 740×480 字段表底边越界 1.5 像素，恢复状态栏预留高度后复验通过，未修改几何断言。 |
+| 高字号、密度与键盘交互 | 字号 16 px、舒适行高、减少动效下，两个窗口尺寸与主题均通过。覆盖标签滚动、快速查找范围与 MCP 设置。见 target/ui-keyboard.log。 |
+| Windows 桌面首次使用及文件流程 | 独立工作区通过首次使用、MCP 权限、示例 SQLite、SQL 打开和另存、结果筛选、CSV、查询历史、字号与弹窗焦点恢复。见 target/ui-first.log、target/ui-files.log。 |
+
+该轮结果适用于所列 Windows 开发环境，不代表正式安装包、其他操作系统或全部数据源实测。
+
+
+### 2026-12-25 统一 MCP 设置与侧栏分组
+
+CON-01、SET-01、UI-03、MCP-01–10。基线 `05ba3b9` 上的 DBSpoke 1.0.3 开发工作树。Windows x64 10.0.26300、WebView2 159.0.4402.78、Node 24.21.0。所有桌面测试使用独立的格式 3 工作区和合成数据。下列日志位于本机 `target/`。
+
+| 复现入口 | 结果及证据 |
+| --- | --- |
+| `cargo test --workspace --locked -j 3` | 首轮全工作区 170 通过、133 忽略，见 `shared-workspace-test.log`。限制桌面命令、把租约读取限定到连接发现和补充格式 2 拒开后，按下一行复测。 |
+| `cargo test --workspace --locked -j 3 --lib --bins --test dynamic_rules --test http_workflow --test stdio_workflow` | 140 通过、38 忽略，见 `shared-focused.log`。含格式 1、2 字节保留，双密钥共享范围与独立隐藏，SQLite 和 DuckDB 文件身份，断开不撤权，审批与明确撤权。`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 通过。第三方依赖与链接器仍有警告。 |
+| `npm run build`、`npm test`、`python -X utf8 -m unittest discover -s scripts -p 'test_*.py'` | 构建通过，主包超过 500 kB 有体积提示。前端 48 项和 Python 181 项通过，见 `shared-native-assets2.log`、`shared-ui.log`、`shared-python.log`。 |
+| `npm run test:workbench` | 默认入口 39 条通过记录。另设 `DBSPOKE_WORKSPACE_LAYOUT=1`、`DBSPOKE_WORKSPACE_LAYOUT_ONLY=1`、`DBSPOKE_WORKSPACE_LAYOUT_SKIP_STRESS=1`、`DBSPOKE_WORKSPACE_LIMITS=1`、`DBSPOKE_WORKSPACE_STAGES=settings,connection,agent,agent-key,agent-drafts,agent-groups,agent-access,agent-preview,agent-write,agent-write-scope,agent-directory-retry,agent-limits,agent-audit,welcome`。浅深主题、740×480 与 1280×820 共 56 项通过。见 `shared-workbench-final.log`、`shared-layout3.log`。 |
+
+Windows 调试程序使用 `cargo build --locked -p dbspoke -j 2 --features tauri/custom-protocol --bins` 构建。通过 `DBSPOKE_TEST_PLAYWRIGHT` 指定本机 Playwright，分别将下列环境变量之一设为 `1`，运行 `node scripts/verify-windows-workbench.mjs target/debug/dbspoke.exe 1`。SQLite 使用 rusqlite 0.43.0，DuckDB 使用 duckdb-rs 1.20001.0，Meilisearch 使用 DBSpoke HTTP 适配器与 reqwest 0.13.5。
+
+- `DBSPOKE_TEST_FIRST_USE` 通过。设置签发、侧栏精确授权、模拟与 HTTP 一致，连接前、连接中和断开后按授权读取，已撤权的库仍不可见。见 `shared-first2.log`。
+- `DBSPOKE_TEST_MCP` 通过。窄窗键盘、跨页草稿、取消与重试、双密钥反查、临时收紧、模板和重启保持。见 `shared-mcp.log`。
+- `DBSPOKE_TEST_GROUP_SCALE` 通过。10 与 100 个成员加一个组外连接，核对两把密钥共用一条分组规则、成员例外、跨窗口版本冲突、改名、移动、删除、重启和撤权隔离。见 `shared-scale2.log`。重复运行时发现批量保存后刷新仍在进行，立即点关闭未响应（`shared-scale3.log`）。已在刷新完成后提示保存成功，处理中禁用关闭按钮。重建内嵌前端后再跑分组全流程和 16 项相关布局均通过，见 `shared-scale4.log`、`shared-layout4.log`。
+- `DBSPOKE_TEST_REFRESH` 通过。WSL Debian 中两个 Meilisearch 1.59.0 实例，换址后拒绝旧预览，重新配对后只读新目标已授权字段。旧 SQL 保留原结果且不可执行。见 `shared-refresh2.log`。
+- `DBSPOKE_TEST_PERMISSION_RETRY` 通过。工作区快照失败时隐藏编辑操作，恢复后核对读取字段、写入动作和逐次确认未改变。见 `shared-retry2.log`。
+
+初次编译发现重复的 serde 属性。浏览器首轮发现旧入口断言与重试焦点时序问题，后续一次 Chrome 退出超时。原生首轮密钥名、分组选项及快照不可用时的定位断言不匹配，换址夹具首轮缺少指定镜像。修正后按上述范围复跑通过。保留 `shared-workbench.log`、`shared-layout2.log`、`shared-first.log`、`shared-scale.log`、`shared-retry.log`、`shared-refresh.log` 等首轮记录。只读核对本轮 10 个原生隔离工作区，均无测试密钥、凭据和精确授权，HTTP 已关闭。忽略项、正式安装包、托盘、完整外部客户端与跨平台验证未计入本轮。此前格式 2 下的按在线状态授权和独立分组记录仅作历史证据。
+
+### 先前版本记录
 
 2026-12-24 确认动态授权 V3 和 Windows 启动与后台运行 P0、P1，开发期间未调整版本号。结果仅适用于各轮所列的工作树、构建和环境；复跑不覆盖原失败。
 

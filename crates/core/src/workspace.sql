@@ -1,6 +1,6 @@
 -- 桌面端在 IMMEDIATE 事务内复查空库后执行初始化。DBSP 标记和版本共同识别正式工作区。
 PRAGMA application_id = 0x44425350;
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 
 CREATE TABLE profiles (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL, read_only INTEGER NOT NULL,

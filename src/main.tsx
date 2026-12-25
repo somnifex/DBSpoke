@@ -3,13 +3,14 @@ import { createRoot } from 'react-dom/client';
 import { SearchInput } from './SearchInput';
 import { isImeKey } from './ime';
 import { useQueryTasks } from './useQueryTasks';
-import { Bot, Database, FileCode, History, PanelLeft, Play, Plus, Search, Settings, Settings2, Square, Star, Table2, X } from 'lucide-react';
+import { Bot, FolderPlus, Database, FileCode, History, PanelLeft, Play, Plus, Search, Settings, Square, Star, Table2, X } from 'lucide-react';
+import { SidebarMenu, GroupDialog } from './SidebarMenu';
 import { DesktopConnection } from './DesktopConnection';
 import type { EditorView } from '@codemirror/view';
-import type { McpLocation } from './McpWorkspace';
+import { ResourcePermissions, type Resource, type McpControl, type McpLocation } from './McpWorkspace';
 import { Settings as SettingsPanel, SettingsFeedback, type SettingsPage } from './Settings';
 import { PreferencesContext, usePreferences } from './preferences';
-import { api, desktop, profileAdapter, supportsQuerySchema, usesOracle, usesPostgres, type Adapter, type Profile, type QueryOutput, type ResultSet, type SchemaObject } from './api';
+import { api, desktop, profileAdapter, supportsQuerySchema, usesOracle, usesPostgres, type Adapter, type AgentGroup, type Profile, type QueryOutput, type ResultSet, type SchemaObject } from './api';
 import type { EditorSession } from './Editor';
 import { objectPreviewSql } from './objectPreview';
 import { ProfileDialog } from './ProfileDialog';
@@ -19,7 +20,7 @@ import { ObjectTree } from './ObjectTree';
 import { confirmAction } from './confirmAction';
 import { PaneContext, useWindowClose, type PaneStatus } from './workspaceTabs';
 import { ChevronDown, ChevronRight, Circle, ListFilter, Pin, ListX, House, FolderOpen, Save, PencilLine, AlertTriangle } from 'lucide-react';
-import { QuickFind, RenameTab, Welcome, type QuickAction } from './WorkspaceActions';
+import { QuickFind, RenameTab, Welcome, modifierKey, type QuickAction } from './WorkspaceActions';
 import { errorMessage } from './errorMessage';
 import { isProduction } from './AgentPolicy';
 import { AgentWriteQueue } from './AgentWriteApproval';
@@ -138,24 +139,13 @@ function App() {
   const { theme, recent: recentConnectionIds, sidebarOpen, resultsSize, labels } = value;
   const [limit, setLimit] = useState(sidebarLimit);
   const sidebarWidth = Math.min(limit, value.sidebarWidth);
-  const mcpExit = useRef<{ leave: () => void; navigate: (next: McpLocation) => void; busy: boolean; reason: string } | null>(null);
-  const [mcp, setMcp] = useState(false);
+  const mcpExit = useRef<McpControl|null>(null);
   const [pendingWrites, setPendingWrites] = useState(0);
-  const mcpLocation = useRef<McpLocation>({ page: 'keys' });
-  const [mcpModule, setMcpModule] = useState<typeof import('./McpWorkspace')>();
-  const [mcpFailure, setMcpFailure] = useState(false);
-  function openMcp() {
-    if (!desktop) { setSettings('agent'); return; }
-    setSettings(undefined);
-    setMcp(true);
-    setMcpFailure(false);
-    if (!mcpModule) void import('./McpWorkspace').then(setMcpModule).catch(() => setMcpFailure(true));
-  }
-  function leaveMcp() {
-    setMcp(false);
-    void refreshProfiles();
-    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.global-tools .mcp-trigger')?.focus());
-  }
+  const mcpLocation = useRef<McpLocation>({page:'settings'});
+  const [resource,setResource]=useState<Resource>();
+  const [groups,setGroups]=useState<AgentGroup[]>([]);
+  const [groupDialog,setGroupDialog]=useState<{group?:AgentGroup}>();
+  function openMcp() { setSettings('agent'); }
   const [settings, setSettings] = useState<SettingsPage>();
   const [filter, setFilter] = useState('');
   const [favoriteOnly, setFavoriteOnly] = useState(false);
@@ -191,13 +181,6 @@ function App() {
   const [visited, setVisited] = useState<string[]>([]);
   const [notice, setNotice] = useState('');
   const [dialog, setDialog] = useState<{ profile: Profile | null; refresh?: number }>();
-  const [agentDialog, setAgentDialog] = useState<Profile>();
-  const [agentModule,setAgentModule] = useState<typeof import('./AgentDialog')>();
-  const [agentLoadError,setAgentLoadError] = useState(false);
-  const AgentDialog = agentModule?.AgentDialog;
-  useEffect(() => {
-    if (agentDialog && !AgentDialog && !agentLoadError) void import('./AgentDialog').then(setAgentModule).catch(() => setAgentLoadError(true));
-  },[agentDialog, AgentDialog, agentLoadError]);
   const [profileRefreshError, setProfileRefreshError] = useState('');
   const retryProfiles = useRef<HTMLButtonElement>(null);
   const returnToList = useRef(false);
@@ -331,17 +314,23 @@ function App() {
     nativeProfile ? null : tableView?.object.name ?? tab?.schema, activeProfile.readOnly && '只读'].filter(Boolean).join(' · ') : '未选择连接';
   const terms = filter.trim().toLowerCase().split(/\s+/);
   const filtering = !!filter.trim() || favoriteOnly;
+  const groupById = new Map(groups.map(group=>[group.id,group]));
+  const groupName = (id?:string|null) => id ? groupById.get(id)?.name ?? '分组待刷新' : '未分组';
   const grouped = new Map<string, Profile[]>();
+
+  let matchCount = 0;
   for (const item of profiles) {
     const label = labels[item.id];
-    const group = label?.group || '未分组';
+    const group = item.groupId ?? '';
     if (favoriteOnly && !label?.favorite) continue;
-    const caption = [item.name,group,label?.environment,profileAdapter(item)].join(' ').toLowerCase();
+    const caption = [item.name,groupName(group),label?.environment,profileAdapter(item)].join(' ').toLowerCase();
     if (!terms.every(term => caption.includes(term))) continue;
+    matchCount++;
     if (!grouped.has(group)) grouped.set(group, []);
     grouped.get(group)!.push(item);
   }
 
+  if (!filtering) for (const group of groups) if (!grouped.has(group.id)) grouped.set(group.id,[]);
   useEffect(() => { if (desktop) void refreshProfiles(true); }, []);
 
   useEffect(() => {
@@ -368,7 +357,7 @@ function App() {
 
   function selectConnection(id: string, profile = profiles.find(item => item.id === id)) {
     setConnection(id);
-    const group = labels[id]?.group || '未分组';
+    const group = profile?.groupId ?? '';
     if (collapsedGroups.includes(group)) setCollapsedGroups(groups => groups.filter(g => g !== group));
     if (profile?.meilisearch || profile?.redis) { setNativeId(id); setSelected(''); }
     else if (nativeId) { activate(tabs.filter(item => item.profile.id === id).at(-1)?.id ?? ''); }
@@ -396,9 +385,10 @@ function App() {
     const read = ++profileRead.current;
     setRefreshing(true);
     try {
-      const [saved, drivers] = await Promise.all([api.list(), initial || !adapters.length ? api.adapters() : undefined]);
+      const [saved, drivers, loadedGroups] = await Promise.all([api.list(), initial || !adapters.length ? api.adapters() : undefined,api.agentGroups()]);
       if (profileRead.current !== read) return;
       if (drivers) setAdapters(drivers);
+      setGroups(loadedGroups);
       // 复用未变的连接，避免触发已打开工作台的目录加载。
       setProfiles(current => {
         const previous = new Map(current.map(profile => [profile.id,profile]));
@@ -429,22 +419,7 @@ function App() {
     if (document.querySelector('dialog[open]')) return;
     const search = sidebar.current?.hidden ? null : sidebar.current?.querySelector('input');
     (retryProfiles.current ?? search ?? sidebarToggle.current)?.focus();
-  }, [dialog, refreshing, profileRefreshError]);
-
-  async function closeAgentDialog() {
-    const saved = await refreshProfiles();
-    setAgentDialog(undefined);
-    if (!agentDialog) return;
-    const latest = saved?.find(item => item.id === agentDialog.id);
-    if (!latest) {
-      returnToList.current = true;
-      setDialog(undefined);
-      if (saved) setNotice(`连接「${agentDialog.name}」已删除。`);
-    } else if (!sameProfile(latest, agentDialog)) {
-      // 只有未修改的连接表单能进入权限页。返回时用本次侧栏快照重建表单，清除旧目标的输入和确认状态。
-      setDialog({ profile: latest, refresh: profileRead.current });
-    }
-  }
+  }, [dialog, resource, profiles, refreshing, profileRefreshError]);
 
   function newTab(profile: Profile, {title, text = '', schema, fileName}: Partial<Pick<Tab, 'title' | 'text' | 'schema' | 'fileName'>> = {}) {
     const { sqlRevision } = profile;
@@ -507,8 +482,8 @@ function App() {
   }
 
   const shortcut = useEffectEvent((e: KeyboardEvent) => {
-    if (mcp || isImeKey(e) || editor.current?.compositionStarted || e.altKey || e.shiftKey || e.repeat || document.querySelector('dialog[open]')) return;
-    if (e.key === 'Escape' && tab?.maximized) {
+    if (isImeKey(e) || editor.current?.compositionStarted || e.altKey || e.shiftKey || e.repeat || document.querySelector('dialog[open]')) return;
+    if (e.key === 'Escape' && tab?.maximized && !document.querySelector('.sidebar-menu:popover-open')) {
       patchTab(tab.id,{maximized:false}); requestAnimationFrame(() => editor.current?.focus()); return;
     }
     if (!e.ctrlKey && !e.metaKey || !desktop && e.key !== ',') return;
@@ -530,21 +505,21 @@ function App() {
     const panes = openTabs.map(t => ({group:'标签', name:t.name, hint:[t.scope,t.dirty && '未保存'].filter(Boolean).join(' · '), run:()=>selectPane(t.id)}));
     if (quick === 'tabs') return panes;
     const connections = profiles.filter(p => quick !== 'file' || p.sqlRevision).map(p => ({
-      group: '连接', name: p.name, hint: [labels[p.id]?.group,labels[p.id]?.environment,profileAdapter(p)].filter(Boolean).join(' · '),
+      group: '连接', name: p.name, hint: [groupName(p.groupId),labels[p.id]?.environment,profileAdapter(p)].filter(Boolean).join(' · '),
       run: () => quick === 'file' ? void openScript(p) : browse(p),
     }));
     if (quick === 'file' || quick === 'connections') return connections;
     const actions: QuickAction[] = [
       {group:'操作', name:'首页', run:() => activate('')},
-      {group:'操作', name:'打开 SQL 文件', hint:'Ctrl / ⌘ O', run:chooseScript},
-      {group:'操作', name:'设置', hint:'Ctrl / ⌘ ,', run:() => setSettings('general')},
+      {group:'操作', name:'打开 SQL 文件', hint:modifierKey + ' + O', run:chooseScript},
+      {group:'操作', name:'设置', hint:modifierKey + ' + ,', run:() => setSettings('general')},
       {group:'操作', name:'查询历史', run:() => setSettings('privacy')},
-      {group:'操作', name:'MCP 管理', hint:'密钥 数据库权限 审批 调用记录', run:openMcp},
+      {group:'操作', name:'MCP 设置', hint:'密钥 数据库权限 审批 调用记录', run:openMcp},
     ];
     if (adapters.length && prefs.ready) actions.push({group:'操作', name:'新建连接', run:newConnection});
     if (selectedProfile?.sqlRevision) actions.push({group:'操作',name:`新建查询 · ${selectedProfile.name}`,run:()=>newTab(selectedProfile)});
     if (tab) actions.push({group:'操作',name:'重命名查询标签',run:()=>setRenaming(tab.id)},
-      {group:'操作',name:'另存为 SQL 文件',hint:'Ctrl / ⌘ S',run:()=>void saveScript(tab)});
+      {group:'操作',name:'另存为 SQL 文件',hint:modifierKey + ' + S',run:()=>void saveScript(tab)});
     return [...panes,...connections,...actions];
   }
 
@@ -621,35 +596,40 @@ function App() {
   }
 
   return <PreferencesContext.Provider value={value}><div data-motion={value.reduceMotion ? 'reduced' : undefined} className={'workbench' + (sidebarOpen ? '' : ' sidebar-closed')} style={{ '--sidebar-width': sidebarWidth + 'px', '--row-height': value.density === 'compact' ? '28px' : '32px', '--editor-font': value.fontSize + 'px' } as CSSProperties}>
-    {mcp && (mcpModule ? <mcpModule.McpWorkspace exit={mcpExit} location={mcpLocation} prefs={prefs} pending={pendingWrites} close={leaveMcp} newConnection={newConnection} creating={!!dialog} /> :
-      <div style={{position:"fixed",inset:"49px 0 0",zIndex:30,background:"var(--canvas)"}} role="status">{mcpFailure ? <>MCP 加载失败<button onClick={openMcp}>重试</button></> : '正在加载 MCP…'}<button onClick={leaveMcp}>返回工作台</button></div>)}
     <header className="titlebar">
-      <button className="brand" disabled={mcp} type="button" aria-label="关于 DBSpoke" title="关于 DBSpoke" onClick={() => setSettings('about')}><img src="./dbspoke.svg" alt="" /><strong>DBSpoke</strong></button>
-      <div className="title-actions" inert={mcp}>
+      <button className="brand" type="button" aria-label="关于 DBSpoke" title="关于 DBSpoke" onClick={() => setSettings('about')}><img src="./dbspoke.svg" alt="" /><strong>DBSpoke</strong></button>
+      <div className="title-actions">
         <button ref={sidebarToggle} className="icon" type="button" aria-label="连接与对象侧栏" title={sidebarOpen ? '收起侧栏' : '展开侧栏'}
           aria-expanded={sidebarOpen} aria-controls="workbench-sidebar" onClick={() => update({sidebarOpen: !sidebarOpen})}><PanelLeft size={16} /></button>
         <button disabled={!adapters.length || !prefs.ready} onClick={newConnection}><Plus size={15}/>新建连接</button>
-        <button disabled={!selectedProfile?.sqlRevision} onClick={() => { if (selectedProfile) newTab(selectedProfile); }}><FileCode size={15} />新建查询</button>
+        <button disabled={!selectedProfile?.sqlRevision} title={selectedProfile?.sqlRevision ? '新建查询 · ' + selectedProfile.name : '请先选择支持查询的连接'} onClick={() => { if (selectedProfile) newTab(selectedProfile); }}><FileCode size={15} />新建查询</button>
       </div>
+      <button className="quick-trigger" aria-label="快速查找" aria-haspopup="dialog" aria-keyshortcuts="Control+p Meta+p"
+        title={'快速查找（' + modifierKey + ' + P）'} onClick={() => setQuick('find')}>
+        <Search size={15}/><span>查找标签、连接或操作</span><kbd>{modifierKey} + P</kbd>
+      </button>
       <div className="title-actions global-tools">
-        <button aria-label="查询历史" disabled={!desktop || mcp} onClick={() => setSettings('privacy')}><History size={15} />查询历史</button>
-        <button className="mcp-trigger" aria-label="MCP 管理" disabled={!adapters.length || !prefs.ready} aria-pressed={mcp} onClick={mcp ? () => mcpExit.current ? mcpExit.current.leave() : leaveMcp() : openMcp}><Bot size={16}/>MCP{pendingWrites > 0 && <b>{pendingWrites}</b>}</button>
-        <button className="icon" disabled={mcp} aria-label="首页" aria-pressed={!mcp && !activeId} title="返回首页" onClick={() => activate('')}><House size={16}/></button>
-        <button className="icon" disabled={mcp} aria-label="快速查找" title="快速查找（Ctrl 或 Command + P）" onClick={() => setQuick('find')}><Search size={16}/></button>
-        <button className="icon" title="设置（Ctrl 或 Command + ,）" disabled={mcp} aria-label="设置" onClick={() => setSettings('general')}><Settings size={16}/></button>
+        <button aria-label="查询历史" title="查询历史" disabled={!desktop} onClick={() => setSettings('privacy')}><History size={15} /><span>查询历史</span></button>
+        {pendingWrites>0 && <button aria-label="待审批写入" onClick={()=>{mcpLocation.current={page:'approvals'};openMcp();}}><Bot size={16}/>待审批 {pendingWrites}</button>}
+        <button className="icon" aria-label="首页" aria-pressed={!activeId} title="返回首页" onClick={() => activate('')}><House size={16}/></button>
+        <button className="icon" title="设置（Ctrl 或 Command + ,）" aria-label="设置" onClick={() => setSettings('general')}><Settings size={16}/></button>
       </div>
     </header>
-    <aside inert={mcp} ref={sidebar} id="workbench-sidebar" className="sidebar" aria-label="连接与对象" hidden={!sidebarOpen}>
+    <aside ref={sidebar} id="workbench-sidebar" className="sidebar" aria-label="连接与对象" hidden={!sidebarOpen}>
       <div className="section-line"><h2>连接与对象</h2><span className="spacer"/>
         <button className="icon" title="仅看收藏" aria-label="仅看收藏" aria-pressed={favoriteOnly} onClick={() => setFavoriteOnly(!favoriteOnly)}><Star size={15} fill={favoriteOnly ? 'currentColor' : 'none'}/></button>
+        <button className="icon" title="新建分组" aria-label="新建分组" disabled={!desktop || !prefs.ready} onClick={()=>setGroupDialog({})}><FolderPlus size={15}/></button>
         <button className="icon" title="新建连接" aria-label="新建连接" disabled={!adapters.length || !prefs.ready} onClick={newConnection}><Plus size={16} /></button></div>
       <label className="filter-box"><Search size={14}/><SearchInput ref={connectionSearch} aria-label="搜索连接" placeholder="搜索连接、分组或环境" value={filter} onValueChange={setFilter}
         onKeyDown={e => {
-          if (e.key !== 'ArrowDown') return;
+          if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+          const chooseMatch = e.key === 'Enter' && !e.repeat && filter.trim() && matchCount === 1;
+          if (e.key !== 'ArrowDown' && !chooseMatch) return;
           e.preventDefault();
           const first = sidebar.current?.querySelector<HTMLButtonElement>('.connection-row > button');
+          if (chooseMatch) first?.click();
           (first ?? sidebar.current?.querySelector<HTMLButtonElement>('.group-toggle'))?.focus();
-        }}/></label>
+        }}/>{filtering && <small role="status" aria-label={'匹配连接 ' + matchCount + ' 个'}>{matchCount}</small>}</label>
       <div className="connection-list" onKeyDown={e => {
         if (isImeKey(e.nativeEvent) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
         const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('.group-toggle, .connection-row > button:first-child')];
@@ -665,20 +645,27 @@ function App() {
           {filtering && <button onClick={() => {setFilter(''); setFavoriteOnly(false); connectionSearch.current?.focus();}}>清除筛选</button>}
         </div>}
         {[...grouped].map(([group, items]) => {
-          const titled = grouped.size > 1 || group !== '未分组';
+          const titled = grouped.size > 1 || !!group;
+          const entry = groupById.get(group);
           const collapsed = titled && !filtering && collapsedGroups.includes(group);
           const Chevron = collapsed ? ChevronRight : ChevronDown;
           return <div className="profile-group" key={group}>
-            {titled && <h3>{filtering ? <span>{group}</span> :
-              <button className="group-toggle" title={group} aria-expanded={!collapsed} onClick={() =>
+            {titled && <h3>{filtering ? <span>{groupName(group)}</span> :
+              <button className="group-toggle" title={groupName(group)} aria-expanded={!collapsed} onClick={() =>
                 setCollapsedGroups(groups => collapsed ? groups.filter(g => g !== group) : [...groups,group])}>
-                <Chevron size={14}/><span>{group}</span><small>{items.length}</small>
-              </button>}</h3>}
+                <Chevron size={14}/><span>{groupName(group)}</span><small>{items.length}</small>
+              </button>}
+              {entry && <SidebarMenu label={'分组 '+entry.name} disabled={!!profileRefreshError}
+                editLabel="编辑分组" edit={()=>setGroupDialog({group:entry})}
+                permissions={()=>setResource({kind:'group',id:entry.id,name:entry.name,revision:entry.revision})}/>}
+            </h3>}
             {!collapsed && items.map(item => <div className={'connection-row' + (item.id === connection ? ' active' : '')} key={item.id}>
               <button title={item.name + ' · ' + profileAdapter(item)} aria-pressed={item.id === connection} onClick={() => selectConnection(item.id)}>
                 {labels[item.id]?.favorite ? <Star size={15} fill="currentColor"/> : <Database size={15} />}<span>{item.name}</span>
                 {labels[item.id]?.environment && <small className="env" title={labels[item.id].environment}>{labels[item.id].environment}</small>}</button>
-              <button className="icon" title={profileRefreshError ? '请先重新加载连接列表' : tables.some(t => t.profile.id === item.id) ? '请先关闭此连接的表格' : '编辑连接'} aria-label={'编辑连接 ' + item.name} disabled={!prefs.ready || !!profileRefreshError || tables.some(t => t.profile.id === item.id)} onClick={() => setDialog({profile:item})}><Settings2 size={15} /></button>
+              <SidebarMenu label={'连接 '+item.name} disabled={!prefs.ready || !!profileRefreshError}
+                editLabel="编辑连接" edit={()=>setDialog({profile:item})} editingBlocked={tables.some(t=>t.profile.id===item.id)}
+                permissions={()=>setResource({kind:'connection',id:item.id,name:item.name,revision:profileRevision(item) ?? ''})}/>
             </div>)}
           </div>;
         })}
@@ -696,7 +683,7 @@ function App() {
         }}
       />)}
     </aside>
-    <div inert={mcp} className="sidebar-divider" role="separator" tabIndex={0} hidden={!sidebarOpen} aria-orientation="vertical" aria-label="侧栏宽度"
+    <div className="sidebar-divider" role="separator" tabIndex={0} hidden={!sidebarOpen} aria-orientation="vertical" aria-label="侧栏宽度"
       aria-controls="workbench-sidebar" aria-valuemin={SIDEBAR_MIN} aria-valuemax={limit} aria-valuenow={sidebarWidth}
       aria-valuetext={sidebarWidth + ' 像素'}
       onKeyDown={(event) => {
@@ -718,10 +705,15 @@ function App() {
         if (start && event.currentTarget.hasPointerCapture(event.pointerId)) resizeSidebar(start.width + event.clientX - start.x);
       }}
       onLostPointerCapture={() => { resizeStart.current = null; }} />
-    <main inert={mcp} className="main">
+    <main className="main">
       {notice && <div className="workspace-notice" role="alert"><span>{notice}</span><button className="icon" aria-label="关闭提示" onClick={() => setNotice('')}><X size={14}/></button></div>}
       {!settings && <SettingsFeedback model={prefs}/>}
       {!!openTabs.length && <div className="tab-strip"><nav className="tabs" aria-label="工作区标签"
+        onWheel={event => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.deltaX) return;
+          const strip = event.currentTarget;
+          if (strip.scrollWidth > strip.clientWidth) strip.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+        }}
         onKeyDown={event => {
           if (isImeKey(event.nativeEvent) || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
           const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('.tab > button:first-child')];
@@ -836,11 +828,11 @@ function App() {
             toggleMaximized={handlers.toggleMaximized} setExportStatus={handlers.setExportStatus}
             size={resultsSize} resize={handlers.resize} />
         </div>
-      </> : <Welcome logo={logo} profiles={profiles} selected={selectedProfile} labels={labels} recent={recentConnectionIds} choose={browse} showConnections={() => setQuick('connections')}
+      </> : <Welcome logo={logo} adapters={adapters} profiles={profiles} selected={selectedProfile} labels={labels} recent={recentConnectionIds} choose={browse} showConnections={() => setQuick('connections')}
         create={newConnection} query={() => selectedProfile && newTab(selectedProfile)} openFile={chooseScript} sample={sampleDatabase}
         ready={!!adapters.length && prefs.ready} busy={fileBusy} agent={openMcp}/>}
     </main>
-    <footer inert={mcp} className="statusbar">
+    <footer className="statusbar">
       <Database size={13}/><span title={statusText} className="status-target">{statusText}</span>
       {transactionState && <strong className={tab?.transactionAborted ? 'error' : undefined}>{transactionState}</strong>}
       <span className="spacer"/>
@@ -851,10 +843,10 @@ function App() {
         <button ref={retryProfiles} aria-description={profileRefreshError} disabled={refreshing} onClick={() => {returnToList.current = true; void refreshProfiles();}}>{refreshing ? '刷新中…' : '重新加载'}</button></>}
     </footer>
     {quick && <QuickFind key={quick} title={quick === 'find' ? '查找标签、连接或操作' : quick === 'tabs' ? '查找已打开的标签' : quick === 'connections' ? '全部连接' : '选择打开脚本的目标连接'} actions={quickActions()} close={() => setQuick(undefined)}/>}
-    {desktop && <AgentWriteQueue managed={mcp && !!mcpModule} onCount={setPendingWrites} labels={prefs.ready ? labels : undefined}/>}
+    {desktop && <AgentWriteQueue managed={!!settings} onCount={setPendingWrites} labels={prefs.ready ? labels : undefined}/>}
     {renameTarget && <RenameTab title={renameTarget.title} save={title => patchTab(renameTarget.id,{title,renamed:true})} close={() => setRenaming('')}/>}
-    {settings && <SettingsPanel initial={settings} logo={logo} model={prefs} historyRevision={historyRevision} openMcp={openMcp}
-      close={() => {setSettings(undefined); if (settings === 'agent') void refreshProfiles();}}/>}
+    {settings && <SettingsPanel initial={settings} logo={logo} model={prefs} historyRevision={historyRevision} mcp={{prefs,exit:mcpExit,location:mcpLocation,pending:pendingWrites}}
+      close={() => {setSettings(undefined); mcpLocation.current={page:'settings'}; void refreshProfiles();}}/>}
     {dialog && <ProfileDialog key={dialog.refresh} profile={dialog.profile} refreshed={dialog.refresh !== undefined}
       reload={async id => {
         const latest = await refreshProfiles();
@@ -864,13 +856,12 @@ function App() {
         else { setDialog(undefined); setNotice('连接已删除'); }
       }}
       samplePath={samplePath} adapters={adapters} defaultReadOnly={value.readOnlyDefault} label={dialog.profile ? labels[dialog.profile.id] : undefined}
-      suspended={!!agentDialog && dialog.profile === agentDialog && !!AgentDialog}
-      agentLoad={agentDialog && !AgentDialog ? agentLoadError ? 'failed' : 'loading' : undefined} openAgent={profile => {setAgentLoadError(false); setAgentDialog(profile);}}
-      close={() => {setDialog(undefined); setAgentDialog(undefined); setSamplePath('');}} saved={(profile, label, sample) => {
+      close={() => {setDialog(undefined); setSamplePath('');}} saved={(profile, label, sample) => {
       profileRead.current++; setRefreshing(false);
       if (label) update(({labels}) => ({labels: {...labels, [profile.id]: label}}));
       setProfiles((items) => [...items.filter(({ id }) => id !== profile.id), profile].sort((a, b) => a.name.localeCompare(b.name)));
       selectConnection(profile.id, profile);
+      void refreshProfiles();
       if (!dialog.profile || dialog.profile.id !== profile.id || profileRevision(dialog.profile) !== profileRevision(profile)) {
         refreshCatalog(profile.id);
       }
@@ -891,8 +882,20 @@ function App() {
       if (connection === id) setConnection('');
       setDialog(undefined);
     }} />}
-    {agentDialog && dialog?.profile === agentDialog && AgentDialog && <AgentDialog target={agentDialog} environment={labels[agentDialog.id]?.environment} close={closeAgentDialog}
-      preferences={prefs} goToKeys={() => {setAgentDialog(undefined); setDialog(undefined); mcpLocation.current={page:'keys'}; openMcp();}}/>}
+    {resource && <ResourcePermissions target={resource} prefs={prefs}
+      keys={()=>{setResource(undefined);mcpLocation.current={page:'keys'};openMcp();}}
+      close={()=>{
+        setResource(undefined);
+        void refreshProfiles().then(items=>{
+          if (!items) returnToList.current = true;
+          else if (resource.kind==='connection' && !items.some(p=>p.id===resource.id)) {
+            setNotice('连接「'+resource.name+'」已删除。');
+            returnToList.current = true;
+          }
+        });
+      }}/>}
+    {groupDialog && <GroupDialog group={groupDialog.group} close={()=>{setGroupDialog(undefined);void refreshProfiles();}}
+      saved={()=>{setGroupDialog(undefined);void refreshProfiles();}}/>}
   </div></PreferencesContext.Provider>;
 }
 

@@ -129,6 +129,7 @@ async fn dynamic_objects_follow_new_connections_but_not_new_fields_or_replaced_t
         id: a.clone(),
         deny: true,
         read: None,
+        by_name: false,
         ..rule()
     };
     let revision = store.agent_rules().unwrap().revision;
@@ -250,7 +251,7 @@ async fn sparse_rules_scale_and_hard_scopes_intersect() {
         &store,
         Rule {
             visible: Some(selected),
-            operate: Some(selection(Mode::Connected)),
+            operate: Some(selection(Mode::None)),
             ..rule()
         },
     );
@@ -274,25 +275,61 @@ async fn sparse_rules_scale_and_hard_scopes_intersect() {
     }
     store.assign_profile_group(&ids[0], None).unwrap();
     assert_eq!(count(session.connection().await.unwrap()), 109);
-    apply(
-        &store,
-        Rule {
-            kind: "key".into(),
+    let revision = store.agent_rules().unwrap().revision;
+    for kind in ["key", "group", "connection"] {
+        let invalid = Rule {
+            kind: kind.into(),
             client: Some(id.clone()),
-            visible: Some(selection(Mode::None)),
+            id: match kind {
+                "group" => group.id.clone(),
+                "connection" => ids[1].clone(),
+                _ => String::new(),
+            },
             ..rule()
-        },
-    );
+        };
+        assert!(store.change_agent_rule(invalid, revision, true).is_err());
+    }
+    assert!(serde_json::from_str::<Mode>(r#""connected""#).is_err());
+    let group_rule = Rule {
+        kind: "group".into(),
+        id: group.id.clone(),
+        read: Some(Read::List),
+        ..rule()
+    };
+    apply(&store, group_rule.clone());
     apply(
         &store,
         Rule {
             kind: "connection".into(),
             id: ids[1].clone(),
-            client: Some(id),
             ..rule()
         },
     );
-    assert_eq!(count(session.connection().await.unwrap()), 0);
+    // 连接读取例外不能越过全局操作范围。
+    assert!(session.objects(&ids[1]).await.is_err());
+    apply(
+        &store,
+        Rule {
+            visible: Some(Selection {
+                groups: vec![group.id.clone()],
+                ..selection(Mode::Selected)
+            }),
+            ..rule()
+        },
+    );
+    for reader in [&session, &other] {
+        assert!(reader.objects(&ids[1]).await.is_ok());
+        assert!(reader.objects(&ids[2]).await.is_err());
+    }
+    apply(
+        &store,
+        Rule {
+            read: None,
+            ..group_rule
+        },
+    );
+    assert!(other.objects(&ids[2]).await.is_ok());
+    assert_eq!(count(session.connection().await.unwrap()), 109);
     assert_eq!(count(other.connection().await.unwrap()), 109);
     apply(
         &store,
@@ -346,6 +383,7 @@ async fn duckdb_dynamic_scope_separates_schemas_and_rejects_file_replacement() {
         id: p.id.clone(),
         deny: true,
         read: None,
+        by_name: false,
         ..rule()
     };
     apply(&store, hidden.clone());
@@ -417,10 +455,12 @@ async fn deleted_connection_cannot_reuse_a_selected_id() {
 #[test]
 fn old_workspace_is_never_upgraded_in_place() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("workspace");
-    Connection::open(&path).unwrap().execute_batch("PRAGMA application_id=0x44425350;PRAGMA user_version=1;CREATE TABLE preserved(id INTEGER);").unwrap();
-    let original = std::fs::read(&path).unwrap();
-    assert!(Store::open(path.clone()).is_err());
-    assert!(Store::open_for_agent(path.clone()).is_err());
-    assert_eq!(original, std::fs::read(path).unwrap());
+    for version in [1, 2] {
+        let path = dir.path().join(format!("workspace-{version}"));
+        Connection::open(&path).unwrap().execute_batch(&format!("PRAGMA application_id=0x44425350;PRAGMA user_version={version};CREATE TABLE preserved(id INTEGER);")).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        assert!(Store::open(path.clone()).is_err());
+        assert!(Store::open_for_agent(path.clone()).is_err());
+        assert_eq!(original, std::fs::read(path).unwrap());
+    }
 }

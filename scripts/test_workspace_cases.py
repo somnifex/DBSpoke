@@ -172,7 +172,7 @@ class WorkspaceCases(unittest.TestCase):
             create_fixture(path, case)
             with self.subTest(case=case), closing(sqlite3.connect(path)) as db:
                 self.assertEqual(db.execute('PRAGMA application_id').fetchone(), (0x44425350,))
-                self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (2,))
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (3,))
                 visible, attached, fields = structure(db)
                 # DROP TABLE 同时移除该表的列和触发器，只统计仍存在的表上的缺项。
                 missing = tables - visible

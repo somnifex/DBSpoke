@@ -1002,7 +1002,7 @@ function ConnectionEditor({
               </button>
             ))}
           </div>
-          <span className="access-level" title="这里只显示精确清单。有效权限请到 MCP 管理核对，数据库账号及对象状态在调用时复核。">
+          <span className="access-level" title="这里只显示精确清单。有效权限请在侧栏的 MCP 权限中核对，数据库账号及对象状态在调用时复核。">
             {existing
               ? `精确清单 · ${names[savedLevel] ?? '待核对'} · ${original.length} 个对象 · ${fieldCount(original)} 个字段`
               : '暂无精确清单'}

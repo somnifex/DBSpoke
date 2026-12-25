@@ -8,7 +8,6 @@ use crate::{Error, Result, Store};
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct ConnectionLabel {
-    group: String,
     environment: String,
     favorite: bool,
 }
@@ -112,9 +111,10 @@ impl Preferences {
                 .iter()
                 .chain(self.labels.keys())
                 .any(|id| uuid::Uuid::parse_str(id).is_err())
-            || self.labels.values().any(|entry| {
-                entry.group.chars().count() > 40 || entry.environment.chars().count() > 24
-            })
+            || self
+                .labels
+                .values()
+                .any(|entry| entry.environment.chars().count() > 24)
         {
             return Err(Error::Invalid(
                 "工作台偏好超出支持范围，请检查设置。".into(),

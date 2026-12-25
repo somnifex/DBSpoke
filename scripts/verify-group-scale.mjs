@@ -78,39 +78,50 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
       }
       assert.deepEqual(grants(), []);
     }
-    await showGroups(ui, active);
-    return ui.settings;
+    await ui.close();
+    return ui.resource;
   }
-  async function showGroups(ui, name) {
-    await ui.go('数据库权限');
-    await click(ui.area, '分组权限');
-    const id = Object.fromEntries(read('SELECT name,id FROM agent_clients'))[name];
-    assert(id);
-    await ui.settings.getByLabel('分组权限密钥').selectOption(id);
-  }
-  async function checkSources(settings, independent, grouped = 0) {
-    const total = sizes.reduce((sum, size) => sum + size, 1); // 包含组外连接
-    const ui = mcpUi(settings.page(), button);
-    const id = await settings.getByLabel('分组权限密钥').inputValue();
-    const name = Object.fromEntries(read('SELECT id,name FROM agent_clients'))[id];
-    assert(name);
+  async function checkSources(resource, independent, name=active) {
+    const ui=mcpUi(resource.page(),button);
+    await ui.open();
     await ui.select(name);
-    assert.equal(await ui.area.locator('.mcp-policy-sources').innerText(),
-      '全局 ' + (total - independent - grouped) + ' · 分组 ' + grouped + ' · 连接独立设置 ' + independent);
-    await showGroups(ui, name);
+    await click(ui.area,'有效权限');
+    assert.equal(await ui.area.locator('.mc-decision').count(),111);
+    assert.equal(policies().filter(([key,,follow])=>key===name && !follow).length,independent);
+    assert.deepEqual(read("SELECT count(*) FROM agent_scope_policies WHERE scope_type='group'"),[[0]]);
+    await ui.close();
   }
-  async function openAdvanced(row) {
-    const advanced = row.locator('.mc-group-advanced');
-    await advanced.waitFor();
-    if (!await advanced.evaluate(node => node.open)) await advanced.locator(':scope > summary').click();
-  }
-  async function openGroup(settings, size) {
-    const row = settings.locator('.mcp-group-row').filter({ has: settings.page().getByText(group(size), { exact: true }) });
-    await openAdvanced(row);
-    const panel = row.locator('.mcp-members');
+  async function openGroup(resource, size) {
+    const ui=mcpUi(resource.page(),button);
+    await ui.sidebar(group(size),'分组');
+    const batch=resource.locator('details.mcp-settings');
+    await batch.locator(':scope > summary').click();
+    const id=Object.fromEntries(read('SELECT name,id FROM agent_clients'))[active];
+    await batch.locator(':scope > label select').selectOption(id);
+    const panel = batch.locator('.mcp-members');
     await panel.locator('summary').click();
     await panel.getByRole('status').filter({ hasText: '密钥「Alpha」 · 已选 0 / ' + size + '。' }).waitFor();
     return panel;
+  }
+  async function changeGroup(page,name,mode) {
+    const ui=mcpUi(page,button);
+    const resource=await ui.sidebar(name,'分组');
+    await click(resource,'编辑分组权限');
+    const rule=page.getByRole('dialog',{name:'MCP 权限',exact:true});
+    if (mode==='deny') await rule.getByLabel(/禁用此资源/).check();
+    else await rule.getByLabel('读取预设').selectOption(mode);
+    await click(rule,'预览并应用');
+    await click(page.locator('.confirm-action'),'确认应用');
+    await resource.getByText('MCP 权限已保存').waitFor();
+    const rules=read("SELECT g.name,r.client,r.rule FROM agent_rules r JOIN agent_groups g ON r.resource=g.id WHERE r.kind='group'").filter(([group])=>group===name).map(([,client,rule])=>[client,rule]);
+    if (!mode) assert.deepEqual(rules,[]);
+    else {
+      assert.equal(rules.length,1);
+      assert.equal(rules[0][0],'');
+      const saved=JSON.parse(rules[0][1]);
+      assert.equal(mode==='deny'?saved.deny:saved.read,mode==='deny'?true:mode);
+    }
+    await ui.closeResource();
   }
   async function select(panel, query, count) {
     await panel.locator('.member-tools input').fill(query);
@@ -136,6 +147,7 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
     const dialog = await preview(panel, action, targets, hidden);
     await click(dialog, '确认保存');
     await panel.getByText('已保存 ' + targets.length + ' 个连接的配置。', { exact: true }).waitFor();
+    await panel.page().locator('.mc-resource .mc-connection:not([inert])').waitFor();
     await panel.locator('.member-tools input:enabled').waitFor();
     assert.deepEqual(excluded(), untouched);
     const selected = policies().filter(([key, name]) => key === active && targets.includes(name));
@@ -188,12 +200,9 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
     console.log('PASS', size, '连接逐次搜索、取消、重选、禁止及恢复只读', numbers.join(','));
   }
   async function grantField(page, name, key) {
-    await click(page, '编辑连接 ' + name);
-    const editor = page.locator('.profile-dialog');
-    await click(editor, 'MCP 权限');
-    const access = page.locator('.agent-dialog');
-    const id = Object.fromEntries(read('SELECT name,id FROM agent_clients'))[key];
-    await access.getByLabel('授权密钥').selectOption(id);
+    const ui=mcpUi(page,button);
+    await ui.sidebar(name);
+    const access=await ui.editGrant(name,key);
     await access.locator('fieldset:enabled').first().waitFor();
     await click(access, '查看 orders');
     await access.getByLabel('id', { exact: true }).check();
@@ -202,8 +211,8 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
     await click(access, '预览并应用');
     await click(page.locator('.confirm-action'), '确认应用');
     await access.locator('.connection-feedback .success').waitFor();
-    await click(access, '返回');
-    await click(editor, '关闭');
+    await click(access,'关闭 MCP 权限');
+    await ui.closeResource();
     const row = grants().find(([client, profile]) => client === key && profile === name);
     assert(row);
     const {objects, write_grants} = JSON.parse(row[2]);
@@ -216,8 +225,7 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
     const ids = new Map(read('SELECT name,id FROM profiles'));
     const fixtures = sizes.flatMap(size => fixturesFor(size, members(size), ids));
     assert.equal(new Set(fixtures.map(f => f.id)).size, 110);
-    const settings = await settingsFor(page, true);
-    await mcpUi(settings.page(), button).close();
+    await settingsFor(page, true);
     for (const key of clients.keys()) {
       for (const item of fixtures) await grantField(page, item.name, key);
       assert.deepEqual(await verifyReads(clients.get(key), fixtures, false), {visible:110, denied:0});
@@ -241,7 +249,7 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
       await save(panel, 'deny', names, names.length - 1);
       assert.deepEqual(unchanged(), baseline);
     }
-    await mcpUi(panelSettings.page(), button).close();
+    await mcpUi(panelSettings.page(), button).closeResource();
     assert.deepEqual(await verifyReads(clients.get(active), fixtures, true), {visible:103, denied:7});
     assert.deepEqual(await verifyReads(clients.get('Bravo'), fixtures, false), {visible:110, denied:0});
     assert.deepEqual(unchanged(), baseline);
@@ -249,7 +257,7 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
     await finish(page);
     console.log('PASS Alpha 两组各 8、95 个实际可读，7 个例外隐藏并拒绝原目标，Bravo 110 个均可读');
   }
-  await runDesktop('scale-init', async page => { await button(page.locator('.titlebar'), 'MCP 管理').waitFor(); });
+  await runDesktop('scale-init', async page => { await button(page.locator('.titlebar'), '设置').waitFor(); });
   seed(workspace, root);
   if (verifyAll) {
     return runDesktop('scale-reads', verifyAllConnections);
@@ -310,17 +318,15 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
     let independent = 0;
     await checkSources(settings, independent);
     for (const size of sizes) {
-      const row = settings.locator('.mcp-group-row').filter({ has: page.getByText(group(size), { exact: true }) });
-      const checkInheritedWrite = async () => {
-        await openAdvanced(row);
-        await row.locator('.mcp-group-policy > small').filter({ hasText: 'Agent 写入策略 禁止' }).waitFor();
-        assert.equal(await row.locator('.mcp-group-policy .access-choices').count(), 0);
-      };
-      await checkInheritedWrite();
-      await click(row, '独立设置');
-      await click(page.locator('.confirm-action'), '保存分组策略');
-      await row.getByLabel(group(size) + '默认权限').waitFor();
-      await checkSources(settings, independent, size);
+      // 同一条共享规则同时限制两把密钥，恢复跟随后再核对精确授权。
+      await changeGroup(page,group(size),'list');
+      for (const call of clients.values()) {
+        const {connections}=await call('list_connections');
+        assert.equal(connections.length,size);
+        assert(connections.every(p=>p.read==='list' && p.name.startsWith(group(size)+'-')));
+      }
+      await changeGroup(page,group(size),'');
+      await checkSources(settings,independent);
       const panel = await openGroup(settings, size);
       const all = members(size);
       const few = all.slice(0, 5);
@@ -376,27 +382,17 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
         console.log('PASS HTTP 逐字段只读、整批禁止后原目标失效、代入跟随未恢复实授、另一密钥仍可读');
       }
       independent -= few.length;
-      await checkSources(settings, independent, few.length);
-      await openAdvanced(row);
-      await click(row, '恢复跟随全局');
-      await click(page.locator('.confirm-action'), '保存分组策略');
-      await button(row, '独立设置').waitFor();
-      await checkInheritedWrite();
       await checkSources(settings, independent);
       assert.deepEqual(grants(), retained);
       console.log('PASS', size, '连接全组选只读，筛选隐藏、清空、取消、5 个例外禁止、代入、跟随和双密钥隔离');
     }
     clients.clear();
     saved = snapshot();
-    await mcpUi(settings.page(), button).close();
   });
   await runDesktop('scale-reopen', async page => {
     const settings = await settingsFor(page);
-    const ids = Object.fromEntries(read('SELECT name,id FROM agent_clients'));
     await checkSources(settings, 100);
-    await settings.getByLabel('分组权限密钥').selectOption(ids.Bravo);
-    await checkSources(settings, 1);
-    await settings.getByLabel('分组权限密钥').selectOption(ids[active]);
+    await checkSources(settings, 1,'Bravo');
     await checkSources(settings, 100);
     console.log('PASS 111 个连接的策略来源，重启后切换密钥分别显示 100 和 1 个独立配置');
     for (const size of sizes) {
@@ -406,19 +402,23 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
       await panel.getByText('配置未变更').waitFor();
     }
     assert.deepEqual(snapshot(), saved);
-    await mcpUi(settings.page(), button).close();
+    await mcpUi(settings.page(), button).closeResource();
   });
   console.log('PASS 重启重读两组例外，重复跟随未改策略、授权及审计');
   // 规模夹具直接建组。另从页面走一次建组、并发改名、连接归组和删除。
   await runDesktop('group-edit', async page => {
     const initial = grants();
-    const row = (scope, name) => scope.locator('.mcp-group-row').filter({ has: scope.page().getByText(name, { exact: true }) });
-    const settings = await settingsFor(page);
-    await settings.getByLabel('新分组名称').fill('  新分析组  ');
-    await click(settings, '新建分组');
-    const created = row(settings, '新分析组');
-    await openAdvanced(created);
-    await button(created, '独立设置').waitFor();
+    const groupDialog=page.getByRole('dialog',{name:'编辑分组',exact:true});
+    async function editGroup(window,name) {
+      await click(window,'分组 '+name+' · 更多操作');
+      await click(window.locator('.sidebar-menu:popover-open'),'编辑分组');
+      return window.getByRole('dialog',{name:'编辑分组',exact:true});
+    }
+    await click(page,'新建分组');
+    const create=page.getByRole('dialog',{name:'新建分组',exact:true});
+    await create.getByLabel('分组名称').fill('  新分析组  ');
+    await click(create,'保存');
+    await button(page,'分组 新分析组 · 更多操作').waitFor();
     const groups = () => read("SELECT id,name,revision FROM agent_groups WHERE name IN ('新分析组','并发改名','已核对组')");
     const [[id]] = groups();
     const copies = () => read(
@@ -426,53 +426,44 @@ export async function verifyGroupScale({ runDesktop, button, read, workspace, ro
       "JOIN agent_groups g ON g.id=s.scope_id WHERE s.scope_type='group' AND g.name='新分析组' ORDER BY c.name");
     assert.deepEqual(copies(), [], '新组应跟随上级，不创建各密钥的策略副本');
     assert.deepEqual(grants(), initial);
-    await click(row(settings, '新分析组'), '重命名');
-    const draft = settings.locator('.mcp-group-rename input');
+    await editGroup(page,'新分析组');
+    const draft=groupDialog.getByLabel('分组名称');
     await draft.fill('已核对组');
     await runDesktop('group-rename', async other => {
-      const second = await settingsFor(other);
-      await click(row(second, '新分析组'), '重命名');
-      await second.getByLabel('新分析组分组名称').fill('并发改名');
-      await click(second, '保存名称');
-      await row(second, '并发改名').waitFor();
-      await mcpUi(second.page(), button).close();
+      const second=await editGroup(other,'新分析组');
+      await second.getByLabel('分组名称').fill('并发改名');
+      await click(second,'保存');
+      await second.waitFor({state:'detached'});
     });
     await draft.press('Enter');
-    const conflict = settings.getByRole('alert').filter({ hasText: '分组已变更' });
-    await conflict.waitFor();
-    assert.deepEqual(groups(), [[id, '并发改名', 1]]);
-    await click(conflict, '重新读取');
-    await settings.getByLabel('并发改名分组名称').waitFor();
-    assert.equal(await draft.inputValue(), '已核对组');
-    await click(settings, '保存名称');
-    const updated = row(settings, '已核对组');
-    await openAdvanced(updated);
-    await click(updated, '独立设置');
-    await click(page.locator('.confirm-action'), '保存分组策略');
-    await updated.getByLabel('已核对组默认权限').selectOption('deny');
-    await click(page.locator('.confirm-action'), '保存分组策略');
-    await settings.getByRole('status').filter({ hasText: '已核对组 策略已保存' }).waitFor();
-    await mcpUi(settings.page(), button).close();
-    console.log('PASS 新建分组默认跟随且不复制密钥配置，改名冲突保留草稿，重读后可保存');
-
-    await click(page, '编辑连接 组外');
-    const editor = page.locator('.profile-dialog');
-    await editor.getByLabel('MCP 分组').selectOption(id);
-    await click(editor, '保存');
-    await editor.waitFor({ state: 'detached' });
+    await groupDialog.getByRole('alert').filter({hasText:'分组已变更'}).waitFor();
+    assert.deepEqual(groups(), [[id,'并发改名',1]]);
+    assert.equal(await draft.inputValue(),'已核对组');
+    await click(groupDialog,'取消');
+    await editGroup(page,'并发改名');
+    await draft.fill('已核对组');
+    await click(groupDialog,'保存');
+    await changeGroup(page,'已核对组','deny');
+    await click(page,'连接 组外 · 更多操作');
+    await click(page.locator('.sidebar-menu:popover-open'),'编辑连接');
+    const editor=page.locator('.profile-dialog');
+    await editor.locator('select[aria-describedby=mcp-group-hint]').selectOption(id);
+    await click(editor,'保存');
+    await click(page.locator('.confirm-action'),'保存连接');
+    await editor.waitFor({state:'detached'});
     const membership = () => read("SELECT group_id FROM profiles WHERE name='组外'");
     assert.deepEqual(membership(), [[id]]);
     const assigned = policies().filter(([, name]) => name === '组外');
     assert.deepEqual(assigned, [], '归组不应创建连接独立策略');
-    const reopened = await settingsFor(page);
+    await editGroup(page,'已核对组');
     const dialog = page.locator('.confirm-action');
-    await click(row(reopened, '已核对组'), '删除分组');
+    await click(groupDialog,'删除分组');
     assert(await button(dialog, '取消').evaluate(node => node === document.activeElement));
     await click(dialog, '取消');
     assert.deepEqual(membership(), [[id]]);
-    await click(row(reopened, '已核对组'), '删除分组');
+    await click(groupDialog,'删除分组');
     await click(dialog, '删除分组');
-    await row(reopened, '已核对组').waitFor({ state: 'detached' });
+    await groupDialog.waitFor({ state: 'detached' });
     assert.deepEqual(groups(), []);
     assert.deepEqual(membership(), [[null]]);
     assert.deepEqual(policies().filter(([, name]) => name === '组外'), assigned);

@@ -392,20 +392,18 @@ function Test-GlobalWritePolicy {
     $initial=Get-TestWritePolicy
     if ($initial -notmatch '^([0-9]+)/disabled$') { throw '新工作区未禁写' }
     $saved=([long]$Matches[1]+1).ToString()+'/confirm'
-    Invoke-TestButton 'MCP 管理'
-    $null=Wait-TestControl 'MCP 导航'
     Invoke-TestButton '设置'
+    Invoke-TestButton 'MCP'
     Assert-TestWriteMode '禁止 Agent 写入' $initial
     Select-TestWriteMode '每次写入前确认'
     Assert-PolicyPreview '确认权限变化' $initial
     Invoke-TestButton '确认应用'
     $null=Wait-TestControl '全局设置已保存'
     Assert-TestWriteMode '每次写入前确认' $saved
-    Invoke-TestButton '返回工作台'
+    Invoke-TestButton '关闭设置'
     Wait-TestControl '全局 Agent 写入默认行为' -Absent
-    Invoke-TestButton 'MCP 管理'
-    $null=Wait-TestControl 'MCP 导航'
     Invoke-TestButton '设置'
+    Invoke-TestButton 'MCP'
     Assert-TestWriteMode '每次写入前确认' $saved
     foreach ($stage in '禁写预览','风险提醒','免确认预览') {
         if ($stage -eq '禁写预览') {
@@ -424,14 +422,13 @@ function Test-GlobalWritePolicy {
         Assert-TestWriteMode '每次写入前确认' $saved
         Write-Output "PASS $stage 取消后策略和版本不变"
     }
-    Invoke-TestButton '返回工作台'
+    Invoke-TestButton '关闭设置'
     Stop-TestDesktop
     Start-TestDesktop
-    Invoke-TestButton 'MCP 管理'
-    $null=Wait-TestControl 'MCP 导航'
     Invoke-TestButton '设置'
+    Invoke-TestButton 'MCP'
     Assert-TestWriteMode '每次写入前确认' $saved
-    Invoke-TestButton '返回工作台'
+    Invoke-TestButton '关闭设置'
     Stop-TestDesktop
     if ((Get-TestWritePolicy) -cne $saved) { throw '退出后策略有变化' }
     Write-Output 'PASS 重启后逐次确认，策略版本仅增加一次，无密钥、连接和授权'

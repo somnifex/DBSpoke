@@ -20,7 +20,6 @@ pub enum Read {
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
     All,
-    Connected,
     Selected,
     None,
 }
@@ -65,8 +64,10 @@ pub struct Decision {
     pub connection: String,
     pub read: Read,
     pub visible: bool,
-    pub connected: bool,
-    pub unknown: bool,
+    #[serde(skip)]
+    connected: bool,
+    #[serde(skip)]
+    unknown: bool,
     pub source: String,
     pub reason: &'static str,
     pub verified: bool,
@@ -97,7 +98,7 @@ struct DecisionEngine<'a> {
 }
 impl<'a> DecisionEngine<'a> {
     fn new(db: &'a Connection) -> Result<Self> {
-        let raw=db.prepare("SELECT rule FROM agent_rules ORDER BY CASE kind WHEN 'global' THEN 0 WHEN 'key' THEN 1 WHEN 'group' THEN 2 ELSE 3 END,client,resource")?.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let raw=db.prepare("SELECT rule FROM agent_rules ORDER BY CASE kind WHEN 'global' THEN 0 WHEN 'group' THEN 1 ELSE 2 END,client,resource")?.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Self {
             db,
             policy: policy::policy(db)?,
@@ -107,7 +108,7 @@ impl<'a> DecisionEngine<'a> {
                 .collect::<serde_json::Result<_>>()?,
         })
     }
-    fn evaluate(&self, id: &str, target: Option<&str>) -> Result<Evaluation> {
+    fn evaluate(&self, id: &str, target: Option<&str>, discover: bool) -> Result<Evaluation> {
         let db = self.db;
         let (generation,active,now):(i64,bool,i64)=db.query_row("SELECT c.generation,NOT c.paused AND (k.expires_at IS NULL OR k.expires_at>unixepoch()),unixepoch() FROM agent_clients c JOIN agent_credentials k ON k.client=c.id WHERE c.id=?",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|denied())?;
         let global = &self.policy.settings;
@@ -136,12 +137,11 @@ impl<'a> DecisionEngine<'a> {
             let mut source = "global";
             let (mut by_name, mut future) = (false, false);
             let (mut visible, mut operate) = (true, true);
-            let (mut visible_online, mut operate_online) = (false, false);
             let mut hidden = false;
             for rule in &self.rules {
                 if rule.client.as_deref().is_some_and(|key| key != id)
                     || !match rule.kind.as_str() {
-                        "global" | "key" => true,
+                        "global" => true,
                         "group" => profile.group_id.as_ref() == Some(&rule.id),
                         "connection" => rule.id == connection,
                         _ => return Err(denied()),
@@ -152,11 +152,9 @@ impl<'a> DecisionEngine<'a> {
                 hidden |= rule.deny;
                 if let Some(sel) = &rule.visible {
                     visible &= sel.includes(&profile);
-                    visible_online |= sel.mode == Mode::Connected;
                 }
                 if let Some(sel) = &rule.operate {
                     operate &= sel.includes(&profile);
-                    operate_online |= sel.mode == Mode::Connected;
                 }
                 if let Some(read) = rule.read {
                     level = read;
@@ -180,7 +178,7 @@ impl<'a> DecisionEngine<'a> {
                     _ => Read::Structure,
                 };
                 // 精确授权是连接上的明确选择。上级关闭预设不等于封禁。
-                level = if source == "connection" {
+                level = if source != "global" {
                     level.min(fine)
                 } else {
                     fine
@@ -230,7 +228,8 @@ impl<'a> DecisionEngine<'a> {
                 reason = r;
                 level = Read::Off;
             }
-            let proof = if !candidate {
+            // 仅 list_connections 读取桌面租约。普通授权、审批和预览均不依赖在线证明。
+            let proof = if !discover || !candidate {
                 desktop::DesktopProof::default()
             } else if !desktop::can_verify(&profile) {
                 desktop::DesktopProof {
@@ -241,15 +240,7 @@ impl<'a> DecisionEngine<'a> {
                 desktop::proof(db, &connection)?
             };
             let connected = proof.session.is_some();
-            if candidate && visible_online && !connected {
-                level = Read::Off;
-                reason = if proof.unknown {
-                    "桌面状态未知"
-                } else {
-                    "桌面未连接"
-                };
-            }
-            if level >= Read::Structure && (!operate || operate_online && !connected) {
+            if level >= Read::Structure && !operate {
                 level = Read::List;
                 reason = "不在操作范围";
             }
@@ -279,12 +270,9 @@ impl<'a> DecisionEngine<'a> {
                     grant = Some(dynamic);
                 }
                 let mut g = grant.ok_or_else(denied)?;
-                if visible_online || operate_online {
-                    g.desktop_session = session.clone();
-                }
                 g.permit = format!(
-                    "{}:{}:{}:{}:{}",
-                    generation, self.policy.state_revision, epoch, g.id, g.desktop_session
+                    "{}:{}:{}:{}",
+                    generation, self.policy.state_revision, epoch, g.id
                 );
                 if level != Read::Query {
                     for o in &mut g.objects {
@@ -323,7 +311,7 @@ impl<'a> DecisionEngine<'a> {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut decisions = vec![];
         for key in clients {
-            decisions.extend(self.evaluate(&key, None)?.decisions);
+            decisions.extend(self.evaluate(&key, None, false)?.decisions);
         }
         Ok(Snapshot {
             revision: self.policy.state_revision,
@@ -340,7 +328,7 @@ impl Store {
     ) -> Result<Authorized> {
         let engine = DecisionEngine::new(db)?;
         if engine.policy.settings.paused || !db.query_row("SELECT EXISTS(SELECT 1 FROM agent_clients c JOIN agent_credentials k ON k.client=c.id WHERE c.id=? AND NOT c.paused AND (k.expires_at IS NULL OR k.expires_at>unixepoch()))",[id],|r|r.get::<_,bool>(0))? {return Err(denied());}
-        let result = engine.evaluate(id, target)?;
+        let result = engine.evaluate(id, target, false)?;
         Ok(Authorized {
             generation: result.generation,
             grants: result.grants,
@@ -354,7 +342,7 @@ impl Store {
         client: &str,
     ) -> Result<std::collections::HashSet<String>> {
         Ok(DecisionEngine::new(db)?
-            .evaluate(client, None)?
+            .evaluate(client, None, false)?
             .grants
             .into_iter()
             .filter(|g| !g.write_grants.is_empty())
@@ -390,7 +378,6 @@ impl Store {
         let resource = client.is_empty() && rule.kind != "global";
         let valid = match rule.kind.as_str() {
             "global" => client.is_empty() && rule.id.is_empty(),
-            "key" => !client.is_empty() && rule.id.is_empty(),
             "connection" => tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM profiles WHERE id=?)",
                 [&rule.id],
@@ -405,7 +392,8 @@ impl Store {
         };
         let inherit = rule.visible.is_none() && rule.operate.is_none() && rule.read.is_none();
         if !valid
-            || resource && !inherit
+            // 密钥只能单独隐藏连接，不能另建一套动态读取或范围规则。
+            || (rule.client.is_some() && (rule.kind != "connection" || !inherit || rule.by_name || rule.future_fields))
             || rule.confirm_target && !(resource && rule.kind == "connection")
         {
             return Err(invalid("规则目标无效"));
@@ -506,7 +494,7 @@ impl Session {
             let mut rows = vec![];
             let mut sessions = vec![];
             let mut complete = true;
-            for d in engine.evaluate(&self.id, None)?.decisions {
+            for d in engine.evaluate(&self.id, None, true)?.decisions {
                 if !d.candidate {
                     continue;
                 }

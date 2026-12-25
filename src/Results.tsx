@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Download, Maximize2, Minimize2 } from 'lucide-react';
+import { CircleAlert, CircleCheck, CircleStop, Clock3, Hourglass, ChevronDown, ChevronUp, Download, Maximize2, Minimize2 } from 'lucide-react';
 import { api, type ResultSet } from './api';
 import type { Tab } from './main';
 import { ResultGrid, type GridSession } from './ResultGrid';
@@ -76,8 +76,13 @@ export function Results({ tab, supportsSavepoints, stopReading, size, resize, se
       setExportStatus({index, text:'导出失败：' + String(error), failed:true});
     }
   }
-  const status = tab.pending ? (tab.stopping ? '正在取消…' : tab.preview ? '正在接收结果…' : tab.executing ? '正在执行…' : '正在连接…')
-    : output?.outcomeUnknown ? '写入结果未知' : output?.cancelled ? stopped : tab.error || output?.error ? '执行失败' : output ? '执行完成' : '未执行';
+  const state = tab.pending ? 'pending' : output?.outcomeUnknown ? 'error' : output?.cancelled ? 'cancelled'
+    : tab.error || output?.error ? 'error' : output ? 'done' : 'idle';
+  const [StatusIcon, status] = ({
+    pending: [Hourglass, tab.stopping ? '正在取消…' : tab.preview ? '正在接收结果…' : tab.executing ? '正在执行…' : '正在连接…'],
+    error: [CircleAlert, output?.outcomeUnknown ? '写入结果未知' : '执行失败'],
+    cancelled: [CircleStop, stopped], done: [CircleCheck, '执行完成'], idle: [Clock3, '未执行'],
+  } as const)[state];
   return <section ref={section} className="results" id="query-results" aria-label="查询结果">
     <div className="result-header">
       {indexes.length > 1 ? <label className="result-pager">结果集 <select value={index} onChange={(event) => {
@@ -86,7 +91,7 @@ export function Results({ tab, supportsSavepoints, stopReading, size, resize, se
       }}>
         {indexes.map((position) => <option value={position} key={position}>{resultLabel(position, output, stopped)}</option>)}
       </select></label> : <strong>结果</strong>}
-      <span role="status">{status}{output ? ' · ' + output.elapsedMs + ' ms' : ''}</span>
+      <span role="status" className="query-state" data-state={state}><StatusIcon size={14} aria-hidden="true"/>{status}{output ? ' · ' + output.elapsedMs + ' ms' : ''}</span>
       {tab.pending && tab.started && <span>{Math.max(0, (now - tab.started) / 1000).toFixed(1)} s</span>}
       {exportStatus?.busy && <span role="status">正在导出结果 {exportStatus.index + 1}…</span>}
       {!!result?.columns.length && <button className="icon export" disabled={exportDisabled} aria-label="导出当前结果为 CSV" title="导出当前结果为 CSV"

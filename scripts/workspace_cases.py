@@ -43,4 +43,4 @@ def create_fixture(path, case):
             for source in (SCHEMA, SCHEMA.with_name('agent.sql'), SCHEMA.with_name('desktop.sql')):
                 db.executescript(source.read_text(encoding='utf-8'))
             # 其余结构完整，单独验证格式号不匹配就会拒绝。
-            db.execute("PRAGMA user_version=1" if case == "previous_version" else INCOMPLETE[case])
+            db.execute("PRAGMA user_version=2" if case == "previous_version" else INCOMPLETE[case])

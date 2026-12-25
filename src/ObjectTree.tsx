@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { SearchInput } from './SearchInput';
 import { isImeKey } from './ime';
-import { ChevronDown, ChevronRight, Columns3, Database, Eye, Folder, KeyRound, RefreshCw, Table2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Columns3, Database, Eye, Folder, KeyRound, RefreshCw, Search, Table2 } from 'lucide-react';
 import { api, usesHttpSql, usesNativeSql, usesPostgres, type Profile, type SchemaObject } from './api';
 import { errorMessage } from './errorMessage';
 
@@ -231,13 +231,13 @@ export function ObjectTree({ profile, revision, active, canOpen, refresh, reload
 
   return <section className="object-list">
     <div className="section-line"><h2>对象</h2><button className="icon" aria-label="刷新对象" title="刷新对象" onClick={() => { setSearch(''); refresh(); }}><RefreshCw size={14} /></button></div>
-    <SearchInput ref={searchInput} className="object-search" aria-label="筛选已加载对象" placeholder="筛选已加载对象" value={search} onValueChange={setSearch}
+    <label className="filter-box"><Search size={14}/><SearchInput ref={searchInput} aria-label="筛选已加载对象" placeholder="筛选已加载对象" value={search} onValueChange={setSearch}
       onKeyDown={event => {
         if (event.key !== 'ArrowDown' || !rows.length) return;
         event.preventDefault();
         tree.current?.focus({ preventScroll: true });
         focus(position);
-      }}/>
+      }}/></label>
     {!rows.length && <div className="side-note" role="status">已加载的对象中没有匹配项<button onClick={() => {
       setSearch(''); searchInput.current?.focus();
     }}>清除筛选</button></div>}

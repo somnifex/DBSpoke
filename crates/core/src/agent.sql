@@ -1,7 +1,8 @@
--- 仅显式覆盖占一行。空主体用于全局策略和资源禁用。
+-- 仅显式覆盖占一行。空主体用于全局、分组、连接的共享规则。密钥仅允许连接否决。
 CREATE TABLE agent_rules (
-    client TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('global','key','group','connection')),
+    client TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('global','group','connection')),
     resource TEXT NOT NULL, rule TEXT NOT NULL CHECK(json_valid(rule)),
+    CHECK(client='' OR kind='connection'),
     PRIMARY KEY(client,kind,resource)
 );
 CREATE TABLE agent_targets (

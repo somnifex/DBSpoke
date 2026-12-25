@@ -16,14 +16,14 @@
 .profile-dialog details .field-row button { border-color: var(--control); }
 .source-groups section h3 { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
 .source-groups section h3::after { content: ''; flex: 1; border-top: 1px solid var(--rule); }
-.source-groups section > div { gap: 2px 12px; }
+.source-groups section > div { gap: 5px 8px; }
 .source-groups section button {
-  justify-content: space-between; gap: 4px; min-height: 35px; padding: 6px 8px;
-  background: transparent; border-color: transparent;
+  justify-content: space-between; gap: 4px; min-height: 36px; padding: 5px 9px;
+  border: 1px solid var(--rule); background: var(--canvas); text-align: left; white-space: normal; overflow-wrap: anywhere;
 }
-.source-groups section button svg { color: var(--muted); visibility: hidden; }
-.source-groups section button:is(:hover,:focus-visible) svg { visibility: visible; }
-.source-groups section button:is(:hover,:focus-visible) { border-color: transparent; background: var(--hover); }
+.source-groups section button svg { color: var(--muted); }
+.source-groups section button:is(:hover,:focus-visible) { border-color: var(--control); background: var(--panel); }
+.source-groups section button:is(:hover,:focus-visible) svg { color: var(--ink); }
 .source-groups [role=status], .settings-empty { display: flex; align-items: center; gap: 10px; color: var(--muted); }
 .source-groups [role=status] button, .settings-empty button { color: var(--ink); border-color: var(--control); }
 .connection-login { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 12px; }
@@ -45,6 +45,8 @@
 
 /* 设置 */
 .settings .check { cursor: pointer; min-height: 30px; }
+.settings > header .check { padding-inline: 6px; border-radius: 5px; }
+.settings > header .check:has(:checked) { background: var(--selected); }
 .settings .changed-count { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 2ch; text-align: center; }
 .settings fieldset h3 { margin: 18px 0 0; font-size: max(12px, .92em); color: var(--muted); font-weight: 600; }
 .settings fieldset h3:first-child { margin-top: 14px; }
@@ -54,7 +56,19 @@
 .settings .preference > label small { margin-top: 1px; }
 .settings .preference-category { color: var(--muted); font-size: .9em; font-weight: 400; margin-right: 12px; }
 .settings .preference select { width: 11em; max-width: 46%; font-variant-numeric: tabular-nums; }
+.settings .preference[data-changed] .icon { color: var(--muted); background: var(--panel); }
+.settings .preference[data-changed] .icon:enabled:hover { background: var(--hover); color: var(--ink); }
 .settings .preference input[type=checkbox] { cursor: pointer; margin: 0; }
+@media (forced-colors: none) {
+  .settings .preference input[type=checkbox] {
+    appearance: none; flex: none; display: flex; align-items: center; width: 34px; height: 20px;
+    padding: 2px; border: 1px solid var(--control); border-radius: 12px; background: var(--panel);
+  }
+  .settings .preference input[type=checkbox]::after { content: ''; width: 14px; height: 14px; background: var(--muted); border-radius: 50%; }
+  .settings .preference input[type=checkbox]:checked { background: var(--ink); border-color: var(--ink); justify-content: end; }
+  .settings .preference input[type=checkbox]:checked::after { background: var(--canvas); }
+  .settings .preference input[type=checkbox]:disabled { opacity: .5; }
+}
 .settings .range-option { gap: 10px; }
 .settings .range-option input { cursor: pointer; }
 .settings .range-option output { width: 4em; white-space: nowrap; }

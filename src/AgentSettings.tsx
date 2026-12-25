@@ -1,12 +1,10 @@
 import { useContext, useEffect, useRef, useState } from 'react';
-import { Check, Copy, Plug, Activity, ChevronRight, CheckCircle2, CircleAlert, Plus, ShieldCheck } from 'lucide-react';
-import { api, type AgentGroup, type AgentPolicy, type HttpStatus, type ScopePolicySnapshot } from './api';
+import { Check, Copy, Plug, Activity, ChevronRight, CheckCircle2, CircleAlert, ShieldCheck } from 'lucide-react';
+import { api, type AgentPolicy, type HttpStatus } from './api';
 import { RuleSummary, type EditRule } from './McpRules';
-import { GroupMembers } from './GroupMembers';
 import { impactText, isProduction, levels, names, type AgentData } from './AgentPolicy';
 import { PreferencesContext } from './preferences';
 import { confirmAction } from './confirmAction';
-import { isImeKey } from './ime';
 import './agent.css';
 
 export function CopyField({ value, label }: { value: string; label: string }) {
@@ -61,18 +59,15 @@ const writeLabel = {disabled: '禁止', confirm: '每次确认', allow: '默认�
 export type AgentDraft = {
   port?: string;
   terms?: string;
-  newGroupName?: string;
-  rename?: { id: string; original: string; name: string };
 };
 function parseTerms(text: string) {
   return [...new Set(text.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean))];
 }
 
-export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, currentId, selectKey, onHttp, editRule }: {
+export function AgentSettings({ data, reload, lock, draft, edit, onHttp, editRule }: {
   editRule: EditRule;
   data: AgentData; reload: () => Promise<void>; lock: (busy: boolean) => void;
   draft: AgentDraft; edit: (value: Partial<AgentDraft>) => void;
-  groupsOnly: boolean; currentId?: string; selectKey: (id: string) => void;
   onHttp: (status: HttpStatus | undefined) => void;
 }) {
   const { labels: environments } = useContext(PreferencesContext);
@@ -88,66 +83,11 @@ export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, cur
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [busy, setBusy] = useState(false);
-  const { newGroupName = '', rename } = draft;
-  const editingGroupName = rename?.name ?? '';
-  const [groupPolicies, setGroupPolicies] = useState<{
-    clientId: string; snapshot: number; items: Record<string, ScopePolicySnapshot>; errors: Record<string, string>;
-  }>();
-  const [groupPolicyRetry, setGroupPolicyRetry] = useState(0);
   const acting = useRef(false);
-  const current = groupsOnly ? data.clients.find(c => c.id === currentId) : undefined;
-  const currentGroupPolicies = groupPolicies && groupPolicies.clientId === current?.id && groupPolicies.snapshot === data?.snapshot ? groupPolicies.items : {};
   const settings = data?.policy.settings;
   const overrides = data?.profiles.filter((p) => Object.hasOwn(data.policy.settings.overrides, p.id)) ?? [];
   const selectedOverrides = overrides.filter((p) => checked.includes(p.id));
   const disabled = busy;
-  useEffect(() => {
-    if (!current || !data) { setGroupPolicies(undefined); return; }
-    let active = true;
-    const clientId = current.id;
-    const snapshot = data.snapshot;
-    const items: Record<string, ScopePolicySnapshot> = {};
-    const errors: Record<string, string> = {};
-    void Promise.all(data.groups.map(async ({ id }) => {
-      try { items[id] = await api.scopePolicy(clientId, 'group', id); }
-      catch (reason) { errors[id] = String(reason) || '读取失败'; }
-    })).then(() => { if (active) setGroupPolicies({ clientId, snapshot, items, errors }); });
-    return () => { active = false; };
-  }, [current?.id, data?.snapshot, groupPolicyRetry]);
-  async function saveGroupPolicy(groupId: string, update: ScopePolicySnapshot['settings'], followsParent: boolean, title: string) {
-    if (!current) return;
-    const snapshot = currentGroupPolicies[groupId] ?? await api.scopePolicy(current.id, 'group', groupId);
-    const parent = snapshot.parentSettings;
-    const proposed = followsParent ? parent : update;
-    const groupName = data?.groups.find((group) => group.id === groupId)?.name ?? '此分组';
-    const preview = [
-      groupName + ' · 密钥「' + current.name + '」',
-      followsParent ? '恢复跟随全局配置' : '保存为独立配置',
-      '默认权限：' + names[snapshot.settings.defaultAccess] + ' → ' + names[proposed.defaultAccess],
-      '权限上限：' + names[snapshot.settings.ceiling] + ' → ' + names[proposed.ceiling] + '（全局上限：' + names[parent.ceiling] + '）',
-      '写入：' + writeLabel[snapshot.settings.write] + ' → ' + writeLabel[proposed.write],
-      '分组策略版本 ' + snapshot.revision + ' · 上级版本 ' + snapshot.parentRevision,
-      '分组限制不删除精确清单，放宽后原授权可能恢复。已明确撤销的授权不会恢复。',
-    ];
-    if (!(await confirmAction(title, preview.join('\n'), '保存分组策略'))) return;
-    if (proposed.write === 'allow' && (snapshot.settings.write !== 'allow' || followsParent !== snapshot.followsParent)) {
-      if (!(await confirmAction('启用分组默认允许', groupName + ' · 密钥「' + current.name + '」\n采用此策略的连接将跳过已授权 SQLite 写入的逐次确认。取消将放弃本次修改。', '启用默认允许'))) return;
-    }
-    const revision = await api.changeScopePolicy(current.id, 'group', groupId, {
-      settings: proposed, revision: snapshot.revision, followsParent,
-      parentRevision: snapshot.parentRevision, parentScopeId: snapshot.parentScopeId,
-    });
-    setFeedback(`${groupName} 策略已保存，版本 ${revision}`);
-    await reload();
-  }
-  async function renameGroup(group: AgentGroup) {
-    const name = editingGroupName.trim();
-    if (!name || name === group.name) return;
-    await api.renameAgentGroup(group.id, name, group.revision);
-    edit({ rename: undefined });
-    setFeedback('分组已重命名为「' + name + '」。');
-    await reload();
-  }
   function productionWarning() {
     // 暂停期间判定会隐藏连接，不能仅根据当前可见结果提示生产目标。
     const names = data.profiles.filter(p => isProduction(environments[p.id]?.environment)).map(p => p.name);
@@ -211,7 +151,6 @@ export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, cur
     }
   }
   useEffect(() => {
-    if (groupsOnly) return;
     void readEndpoint();
     void readHttp();
     const refresh = () => { if (!acting.current) void readHttp(); };
@@ -244,10 +183,10 @@ export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, cur
       ? '全局 Agent 写入策略从「' + writeLabel[settings.write] + '」改为「' + writeLabel[patch.write] + '」。' +
         (patch.write === 'disabled'
           ? '所有密钥和连接都将禁止 Agent 写入。已有的写入授权将被移除，重新开启后需再次授权。'
-          : '分组和连接的独立设置仍然生效。更改默认行为不会授予写入权限。') +
+          : '连接的独立设置仍然生效。更改默认行为不会授予写入权限。') +
         (next.paused ? '全局访问仍处于暂停状态。' : '')
       : patch.overrides
-      ? `将清除 ${restored.length} 个连接的全局例外，适用于所有密钥。保留各密钥的分组和连接配置。`
+      ? `将清除 ${restored.length} 个连接的全局例外，适用于所有密钥。保留密钥精确授权。`
       : patch.sensitiveTerms
         ? `保存 ${labels.length} 个附加敏感词。用于标记字段和排除批量只读，不会撤销已有授权。`
         : patch.ceiling
@@ -282,8 +221,127 @@ export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, cur
     await reload();
   }
   return (
-    <section className="mcp-settings" aria-label={groupsOnly ? "分组权限" : "MCP 接入与默认权限"}>
-      {!groupsOnly && <>
+    <section className="mcp-settings" aria-label="MCP 接入与默认权限">
+      <RuleSummary data={data} target={{kind:'global',client:null,id:''}} edit={editRule}/>
+      <small className="muted">所有密钥共用默认权限。分组和连接的例外可在侧栏编辑菜单中设置。</small>
+          <div className="mcp-line">
+            <div className="mcp-title"><ShieldCheck size={16} /><strong>权限上限与写入</strong></div>
+            <div className="mcp-split mcp-write-default">
+              <label htmlFor="mcp-write-mode">全局 Agent 写入策略</label>
+              <select id="mcp-write-mode" aria-label="全局 Agent 写入默认行为" disabled={disabled} value={settings.write} onChange={(event) => {
+                const write = event.target.value as AgentPolicy['write'];
+                if (write === 'allow') void run(async () => {
+                  if (!(await confirmAction('启用全局默认允许', '默认允许的 SQLite 连接将跳过已授权写入的逐次确认。', '启用默认允许'))) return;
+                  await change({ write });
+                });
+                else void run(() => change({ write }));
+              }}>
+                <option value="disabled">禁止 Agent 写入</option><option value="confirm">每次写入前确认</option><option value="allow">默认允许</option>
+              </select>
+            </div>
+            {settings.write === 'allow' && <p className="mcp-risk">已设为默认允许的 SQLite 写入将跳过逐次确认。</p>}
+            {settings.ceiling !== 'query' && <small>全局权限上限 · {names[settings.ceiling]}</small>}
+            {settings.paused && (
+              <p role="status">
+                所有密钥均已暂停。
+                <button disabled={disabled} onClick={() => void run(() => change({ paused: false }))}>
+                  恢复全部
+                </button>
+              </p>
+            )}
+          </div>
+      {error && <p role="alert" className="error">{error} <button disabled={busy} onClick={() => void run(reload)}>重新读取</button></p>}
+      {feedback && (
+        <p className="success" role="status">
+          {feedback}
+        </p>
+      )}
+      <div className="mcp-more">
+        <fieldset disabled={disabled} className="mcp-management">
+            <label>
+              所有连接的权限上限
+              <select
+                value={settings.ceiling}
+                onChange={(e) => {
+                  const ceiling = e.target.value as AgentPolicy['ceiling'];
+                  void run(() => change({ ceiling }));
+                }}
+              >
+                {levels.map((level) => (
+                  <option key={level} value={level}>
+                    {names[level]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="mcp-key-summary" role="status">
+              权限快照：{data.dynamic ? new Set(data.dynamic.decisions.filter(d=>d.visible).map(d=>d.connection)).size : '未知'} 个连接可见{!!overrides.length && <> · 全局例外 {overrides.length} 个</>}
+              {data.dynamic && <> · 侧栏例外 {data.dynamic.rules.filter(r=>!r.client && r.kind!=='global').length} 项</>}
+            </span>
+            <details className="mcp-help" open={termsOpen} onToggle={(e) => setTermsOpen(e.currentTarget.open)}>
+              <summary><ChevronRight size={16} />{overrides.length ? '批量恢复与敏感字段' : '敏感字段'}</summary>
+              {!!overrides.length && <>
+                <div className="restore-list" role="group" aria-label="选择要清除全局例外的连接">
+                  {overrides.map((p) => <label key={p.id}>
+                    <input type="checkbox" checked={checked.includes(p.id)} onChange={(e) => setChecked(e.target.checked ? [...checked, p.id] : checked.filter((id) => id !== p.id))}/>
+                    <span>{p.name} · {p.adapter.id}</span><small>{names[settings.overrides[p.id]]}</small>
+                  </label>)}
+                </div>
+                <button className="bordered restore-selected" disabled={!selectedOverrides.length} onClick={() => {
+                  const remaining = {...settings.overrides};
+                  for (const profile of selectedOverrides) delete remaining[profile.id];
+                  void run(() => change({ overrides: remaining }));
+                }}>清除所选全局例外（{selectedOverrides.length}）</button>
+              <button
+                className="bordered restore-global"
+                onClick={() => void run(() => change({ overrides: {} }))}
+              >
+                清除全部全局例外（{overrides.length}）
+              </button>
+              </>}
+              <label>
+                附加高风险词
+                <input
+                  aria-label="附加高风险词"
+                  aria-invalid={invalidTerms}
+                  aria-describedby={invalidTerms ? 'term-help' : undefined}
+                  placeholder="敏感词，逗号分隔"
+                  value={inputTerms}
+                  onChange={(e) => {
+                    const text = e.target.value;
+                    setTermInput({ saved: savedTerms, text });
+                    edit({ terms: parseTerms(text).join('，') === savedTerms ? undefined : text });
+                  }}
+                />
+              </label>
+              {invalidTerms && <p id="term-help" className="error" role="alert">最多 50 个词，每个最多 64 字。</p>}
+              <button
+                className="bordered save-terms"
+                disabled={invalidTerms || labels.join('，') === savedTerms}
+                onClick={() => void run(() => change({ sensitiveTerms: labels }))}
+              >
+                保存敏感词
+              </button>
+              {draft.terms !== undefined && (
+                <button onClick={() => { edit({ terms: undefined }); setTermInput(undefined); }}>还原敏感词</button>
+              )}
+            </details>
+            <div className="access-choices">
+              <button className="pause-all" onClick={() => void run(() => change({ paused: !settings.paused }))}>
+                {settings.paused ? '恢复所有密钥' : '暂停所有密钥'}
+              </button>
+              <button
+                onClick={() =>
+                  void run(async () => {
+                    if (await api.exportAgentSkill()) setFeedback('已导出 SKILL.md');
+                  })
+                }
+              >
+                导出 Agent Skill
+              </button>
+            </div>
+          </fieldset>
+      </div>
       <div className="mcp-line service-line">
         <div className="mcp-split">
           <div className="mcp-title">
@@ -397,222 +455,6 @@ export function AgentSettings({ data, reload, lock, draft, edit, groupsOnly, cur
                 <small>读取中…</small>
               )}
             </details>
-          <div className="mcp-line">
-            <RuleSummary data={data} target={{kind:'global',client:null,id:''}} edit={editRule}/>
-            <div className="mcp-title"><ShieldCheck size={16} /><strong>全局硬限制与写入</strong></div>
-            <div className="mcp-split mcp-write-default">
-              <label htmlFor="mcp-write-mode">全局 Agent 写入策略</label>
-              <select id="mcp-write-mode" aria-label="全局 Agent 写入默认行为" disabled={disabled} value={settings.write} onChange={(event) => {
-                const write = event.target.value as AgentPolicy['write'];
-                if (write === 'allow') void run(async () => {
-                  if (!(await confirmAction('启用全局默认允许', '默认允许的 SQLite 连接将跳过已授权写入的逐次确认。', '启用默认允许'))) return;
-                  await change({ write });
-                });
-                else void run(() => change({ write }));
-              }}>
-                <option value="disabled">禁止 Agent 写入</option><option value="confirm">每次写入前确认</option><option value="allow">默认允许</option>
-              </select>
-            </div>
-            {settings.write === 'allow' && <p className="mcp-risk">已设为默认允许的 SQLite 写入将跳过逐次确认。</p>}
-            {settings.ceiling !== 'query' && <small>全局权限上限 · {names[settings.ceiling]}</small>}
-            {settings.paused && (
-              <p role="status">
-                所有密钥均已暂停。
-                <button disabled={disabled} onClick={() => void run(() => change({ paused: false }))}>
-                  恢复全部
-                </button>
-              </p>
-            )}
-          </div>
-      </>}
-      {error && <p role="alert" className="error">{error} <button disabled={busy} onClick={() => void run(reload)}>重新读取</button></p>}
-      {feedback && (
-        <p className="success" role="status">
-          {feedback}
-        </p>
-      )}
-      <div className="mcp-more">
-        {groupsOnly ? <fieldset disabled={busy}>
-          {data.clients.length > 0 && <label>密钥<select aria-label="分组权限密钥" value={current?.id ?? ''} onChange={e => selectKey(e.target.value)}>
-            <option disabled value="">选择密钥</option>
-            {data.clients.map(c => <option key={c.id} value={c.id}>{c.name} · {c.id.slice(0,8)}</option>)}
-          </select></label>}
-            <section className="mcp-groups" aria-labelledby="mcp-groups-title">
-              <h3 id="mcp-groups-title">MCP 分组</h3>
-              <p>分组规则适用于当前和未来成员。侧栏分组只影响显示。</p>
-              {data.groups.map((group) => <div className="mcp-group-row" key={group.id}>
-                {rename?.id === group.id ? <div className="mcp-group-rename">
-                  <input
-                    aria-label={group.name + '分组名称'}
-                    autoFocus
-                    maxLength={100}
-                    value={editingGroupName}
-                    onChange={(event) => edit({ rename: { ...rename, name: event.target.value } })}
-                    onKeyDown={(event) => {
-                      if (isImeKey(event.nativeEvent)) return;
-                      if (event.key === 'Escape') { event.preventDefault(); edit({ rename: undefined }); }
-                      if (event.key === 'Enter' && editingGroupName.trim() && editingGroupName.trim() !== group.name) void run(() => renameGroup(group));
-                    }}
-                  />
-                  <button type="button" disabled={disabled || !editingGroupName.trim() || editingGroupName.trim() === group.name} onClick={() => void run(() => renameGroup(group))}>保存名称</button>
-                  <button type="button" className="bordered" disabled={busy} onClick={() => { edit({ rename: undefined }); }}>取消</button>
-                </div> : <><strong>{group.name}</strong><span>{group.connections} 个连接</span>
-                  <button type="button" className="bordered" disabled={disabled || !!rename} onClick={() => edit({ rename: { id: group.id, name: group.name, original: group.name } })}>重命名</button>
-                </>}
-                <RuleSummary data={data} target={{kind:'group',client:null,id:group.id}} edit={editRule}/>
-                {current && <RuleSummary data={data} target={{kind:'group',client:current.id,id:group.id}} edit={editRule}/>}
-                {current && <details className="mc-group-advanced"><summary>高级精确授权与写入</summary>{(() => {
-                  const scope = currentGroupPolicies[group.id];
-                  if (!scope) {
-                    const failure = groupPolicies?.clientId === current.id && groupPolicies.snapshot === data.snapshot && groupPolicies.errors[group.id];
-                    return <div className="mcp-group-policy">{failure
-                      ? <p role="alert" className="error">读取分组策略失败。{failure} <button type="button" disabled={disabled} onClick={() => setGroupPolicyRetry((value) => value + 1)}>重新读取</button></p>
-                      : <small role="status">正在读取分组权限…</small>}</div>;
-                  }
-                  const { settings: policy, followsParent: follows } = scope;
-                  return <div className="mcp-group-policy">
-                    <small>{follows ? '跟随全局默认' : '独立策略'} · 上级默认 {names[scope.parentSettings.defaultAccess]} · 全局上限 {names[scope.parentSettings.ceiling]}
-                      {follows && <span>Agent 写入策略 {writeLabel[policy.write]}{policy.write === 'allow' && '（仅限已授权动作）'}</span>}
-                    </small>
-                    {follows && <button type="button" className="bordered" disabled={disabled} onClick={() => void run(() => saveGroupPolicy(group.id, scope.parentSettings, false, '开始独立设置分组权限'))}>独立设置</button>}
-                    {!follows && <><label>默认权限
-                      <select aria-label={group.name + '默认权限'} disabled={disabled} value={policy.defaultAccess} onChange={(event) => {
-                        const access = event.target.value as AgentPolicy['defaultAccess'];
-                        void run(() => saveGroupPolicy(group.id, {...policy, defaultAccess: access}, false, '修改分组默认权限'));
-                      }}>
-                        {levels.map((level) => <option value={level} key={level}>{names[level]}</option>)}
-                      </select>
-                    </label>
-                    <label>权限上限
-                      <select aria-label={group.name + '权限上限'} disabled={disabled} value={policy.ceiling} onChange={(event) => {
-                        const ceiling = event.target.value as AgentPolicy['ceiling'];
-                        void run(() => saveGroupPolicy(group.id, {...policy, ceiling}, false, '修改分组权限上限'));
-                      }}>
-                        {levels.map((level) => <option value={level} key={level} disabled={levels.indexOf(level) > levels.indexOf(scope.parentSettings.ceiling)}>{names[level]}</option>)}
-                      </select>
-                    </label></>}
-                    {!follows && <label>Agent 写入策略
-                      <select aria-label={group.name + ' Agent 写入策略'} disabled={disabled || settings.write === 'disabled'} value={policy.write} onChange={(event) => {
-                        const write = event.target.value as AgentPolicy['write'];
-                        void run(() => saveGroupPolicy(group.id, {...policy, write}, false, '修改分组写入策略'));
-                      }}>
-                        <option value="disabled">禁止</option><option value="confirm">每次确认</option><option value="allow">默认允许</option>
-                      </select>
-                    </label>}
-                    {!follows && settings.write === 'disabled' && <small>全局已禁止 Agent 写入</small>}
-                    {!follows && <div className="access-choices">
-                      <button type="button" className="bordered" disabled={disabled} onClick={() => void run(() => saveGroupPolicy(group.id, scope.parentSettings, true, '恢复分组跟随'))}>恢复跟随全局</button>
-                      <button type="button" className="bordered" disabled={disabled} onClick={() => void run(() => saveGroupPolicy(group.id, scope.parentSettings, false, '重新代入全局配置'))}>重新代入全局</button>
-                    </div>}
-                  </div>;
-                })()}
-                <GroupMembers key={current.id} group={group} client={current} profiles={data.profiles}
-                  stateRevision={data.policy.stateRevision} disabled={disabled || !currentGroupPolicies[group.id]} paused={settings.paused} run={run} reload={reload} /></details>}
-                <button type="button" className="mcp-remove-group" disabled={disabled} onClick={() => void run(async () => {
-                  if (!(await confirmAction('删除分组', `删除「${group.name}」后，${group.connections} 个连接将移出该分组，分组动态规则不再适用，移出后权限可能改变。`, '删除分组'))) return;
-                  try {
-                    await api.deleteAgentGroup(group.id, group.revision);
-                    if (rename?.id === group.id) edit({ rename: undefined });
-                  } finally {
-                    await reload();
-                  }
-                })}>删除分组</button>
-              </div>)}
-              <div className="mcp-group-create">
-                <input aria-label="新分组名称" maxLength={100} placeholder="新分组名称" value={newGroupName} onChange={(event) => edit({ newGroupName: event.target.value })} />
-                <button type="button" disabled={disabled || !newGroupName.trim()} onClick={() => void run(async () => {
-                  await api.createAgentGroup(newGroupName);
-                  edit({ newGroupName: undefined });
-                  await reload();
-                })}><Plus size={15} />新建分组</button>
-              </div>
-            </section>
-        </fieldset> : <fieldset disabled={disabled} className="mcp-management">
-            <label>
-              所有连接的权限上限
-              <select
-                value={settings.ceiling}
-                onChange={(e) => {
-                  const ceiling = e.target.value as AgentPolicy['ceiling'];
-                  void run(() => change({ ceiling }));
-                }}
-              >
-                {levels.map((level) => (
-                  <option key={level} value={level}>
-                    {names[level]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <span className="mcp-key-summary" role="status">
-              权限快照：{data.dynamic ? new Set(data.dynamic.decisions.filter(d=>d.visible).map(d=>d.connection)).size : '未知'} 个连接可见 · 全局例外 {overrides.length} 个
-            </span>
-            <details className="mcp-help" open={termsOpen} onToggle={(e) => setTermsOpen(e.currentTarget.open)}>
-              <summary><ChevronRight size={16} />批量恢复与敏感字段</summary>
-              {!!overrides.length && <>
-                <div className="restore-list" role="group" aria-label="选择要清除全局例外的连接">
-                  {overrides.map((p) => <label key={p.id}>
-                    <input type="checkbox" checked={checked.includes(p.id)} onChange={(e) => setChecked(e.target.checked ? [...checked, p.id] : checked.filter((id) => id !== p.id))}/>
-                    <span>{p.name} · {p.adapter.id}</span><small>{names[settings.overrides[p.id]]}</small>
-                  </label>)}
-                </div>
-                <button className="bordered restore-selected" disabled={!selectedOverrides.length} onClick={() => {
-                  const remaining = {...settings.overrides};
-                  for (const profile of selectedOverrides) delete remaining[profile.id];
-                  void run(() => change({ overrides: remaining }));
-                }}>清除所选全局例外（{selectedOverrides.length}）</button>
-              </>}
-              <button
-                className="bordered restore-global"
-                disabled={!overrides.length}
-                onClick={() => void run(() => change({ overrides: {} }))}
-              >
-                清除全部全局例外（{overrides.length}）
-              </button>
-              <label>
-                附加高风险词
-                <input
-                  aria-label="附加高风险词"
-                  aria-invalid={invalidTerms}
-                  aria-describedby={invalidTerms ? 'term-help' : undefined}
-                  placeholder="敏感词，逗号分隔"
-                  value={inputTerms}
-                  onChange={(e) => {
-                    const text = e.target.value;
-                    setTermInput({ saved: savedTerms, text });
-                    edit({ terms: parseTerms(text).join('，') === savedTerms ? undefined : text });
-                  }}
-                />
-              </label>
-              {invalidTerms && <p id="term-help" className="error" role="alert">最多 50 个词，每个最多 64 字。</p>}
-              <button
-                className="bordered save-terms"
-                disabled={invalidTerms || labels.join('，') === savedTerms}
-                onClick={() => void run(() => change({ sensitiveTerms: labels }))}
-              >
-                保存敏感词
-              </button>
-              {draft.terms !== undefined && (
-                <button onClick={() => { edit({ terms: undefined }); setTermInput(undefined); }}>还原敏感词</button>
-              )}
-            </details>
-            <div className="access-choices">
-              <button className="pause-all" onClick={() => void run(() => change({ paused: !settings.paused }))}>
-                {settings.paused ? '恢复所有密钥' : '暂停所有密钥'}
-              </button>
-              <button
-                onClick={() =>
-                  void run(async () => {
-                    if (await api.exportAgentSkill()) setFeedback('已导出 SKILL.md');
-                  })
-                }
-              >
-                导出 Agent Skill
-              </button>
-            </div>
-          </fieldset>
-        }
-      </div>
     </section>
   );
 }

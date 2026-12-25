@@ -671,7 +671,7 @@ def first_boot(version, program="/usr/bin/dbspoke"):
         item(version)
         click("完成")
         assert read("pragma application_id") == [(0x44425350,)]
-        assert read("pragma user_version") == [(2,)]
+        assert read("pragma user_version") == [(3,)]
         assert read("select count(*) from profiles") == [(0,)]
         print("PASS 空白首版工作区与版本", version)
         click("查询历史")

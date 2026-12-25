@@ -162,9 +162,9 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   const token = await ui.reveal();
   await ui.close();
   const writeTab = () => access.getByRole('button', { name: /^写入(?: · \d+)?$/ }).click();
-  await click(page,'编辑连接 DemoA');
   const editor = page.locator('.profile-dialog');
-  await click(editor,'MCP 权限');
+  await ui.sidebar('DemoA');
+  await ui.editGrant('DemoA','WriteTest');
   await click(access,'查看 orders');
   for (const name of ['id','note']) await access.getByLabel(name,{exact:true}).check();
   const writeMode = access.getByLabel('本连接写入确认方式');
@@ -209,8 +209,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   await focused(confirm,'取消');
   await click(confirm,'确认应用');
   await access.locator('.connection-feedback .success').waitFor();
-  await click(access,'返回');
-  await click(editor,'关闭');
+  await click(access,'关闭 MCP 权限');
+  await ui.closeResource();
 
   if (permissionRetry) {
     await verifyPermissionRetry();
@@ -244,15 +244,15 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
       await column.and(access.locator(':checked')).waitFor();
       assert.equal(await access.getByLabel('本连接写入确认方式').inputValue(),'confirm');
       assert.deepEqual(snapshot(),before);
-      await click(access,'返回');
-      await click(editor,'关闭');
+      await click(access,'关闭 MCP 权限');
+      await ui.closeResource();
       unchanged();
     };
-    await click(page,'编辑连接 DemoA');
+    await ui.sidebar('DemoA');
     const blocked = new DatabaseSync(join(root,'DemoA.db'),{timeout:3000});
     try {
       blocked.exec('BEGIN EXCLUSIVE');
-      await click(editor,'MCP 权限');
+      await ui.editGrant('DemoA','WriteTest');
       await button(access,'重试读取对象').waitFor({timeout:20000});
       assert.equal(await button(access,'查看 orders').count(),0);
       assert.deepEqual(snapshot(),before);
@@ -261,14 +261,15 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     await verifyFields();
     console.log('PASS 目录不可读时原地重试，恢复字段、写入范围及逐次确认，策略与授权未变');
 
-    await click(page,'编辑连接 DemoA');
+    await ui.sidebar('DemoA');
     const fixture = new DatabaseSync(workspace,{timeout:3000});
     try {
       const replace = fixture.prepare("UPDATE agent_scope_policies SET settings=? WHERE client=? AND scope_type='connection' AND scope_id=? AND revision=? AND settings=?");
       const invalid = 'false';
       assert.equal(replace.run(invalid,client,connection,revision,settings).changes,1);
       try {
-        await click(editor,'MCP 权限');
+        // 故意破坏快照读取时，精确授权窗口拿不到密钥名称。恢复后再核对。
+        await click(ui.resource.locator('.mc-grant-row').filter({hasText:'WriteTest'}),'编辑');
         const scopeRetry = button(access,'重新读取权限');
         const snapshotRetry = button(access,'重新读取');
         await scopeRetry.or(snapshotRetry).first().waitFor();
@@ -292,6 +293,7 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     } finally { fixture.close(); }
     assert.deepEqual(snapshot(),before);
     await button(access,'重新读取权限').or(button(access,'重新读取')).click();
+    await access.locator('.agent-context').getByText('WriteTest',{exact:true}).waitFor();
     await verifyFields();
     console.log('PASS 连接权限读取失败，隐藏授权与提交入口，恢复后重读，策略和实授不变');
   }
@@ -352,8 +354,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     const { verifyInflight } = await import('./verify-inflight.mjs');
     // 分开观测两种传输的读锁，DemoB 只授予本轮排序和投影需要的字段。
     const [[second]] = read("SELECT id FROM profiles WHERE name='DemoB' AND read_only=1");
-    await click(page,'编辑连接 DemoB');
-    await click(editor,'MCP 权限');
+    await ui.sidebar('DemoB');
+    await ui.editGrant('DemoB','WriteTest');
     await click(access,'查看 orders');
     for (const name of ['id','note']) await access.getByLabel(name,{exact:true}).check();
     await click(access,'查询数据');
@@ -361,8 +363,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     await click(access,'预览并应用');
     await click(confirm,'确认应用');
     await access.locator('.connection-feedback .success').waitFor();
-    await click(access,'返回');
-    await click(editor,'关闭');
+    await click(access,'关闭 MCP 权限');
+    await ui.closeResource();
     await withStdio(mcpProgram,workspace,client,token,async (_call, _interrupt, stdio) => {
       await verifyInflight({ page, ui, click, read, root, connection, second, client, stdio,
         http: args => httpTool('read_records',args) });
@@ -579,8 +581,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   await approval.waitFor({state:'detached'});
   await receipt('write_request_status',prior,'approved');
   unchanged();
-  await click(page,'编辑连接 DemoA');
-  await click(editor,'MCP 权限');
+  await ui.sidebar('DemoA');
+  await ui.editGrant('DemoA','WriteTest');
   await click(access,'查看 orders');
   await writeTab();
   for (const label of ['orders 新增','orders 删除','orders 可写字段 id']) {
@@ -595,8 +597,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   await focused(confirm,'取消');
   await click(confirm,'确认应用');
   await access.locator('.connection-feedback .success').waitFor();
-  await click(access,'返回');
-  await click(editor,'关闭');
+  await click(access,'关闭 MCP 权限');
+  await ui.closeResource();
 
   async function executeApproved(request, applyExpected, call = receipt) {
     await approval.waitFor({state:'detached'});
@@ -646,8 +648,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   await approval.waitFor({state:'detached'});
   await receipt('write_request_status',afterExpiry,'approved');
   unchanged();
-  await click(page,'编辑连接 DemoA');
-  await click(editor,'MCP 权限');
+  await ui.sidebar('DemoA');
+  await ui.editGrant('DemoA','WriteTest');
   await writeTab();
   await writeMode.selectOption('disabled');
   await click(access,'预览并应用');
@@ -671,8 +673,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     await focused(confirm,'取消');
     await click(confirm,'确认应用');
     await access.locator('.connection-feedback .success').waitFor();
-    await click(access,'返回');
-    await click(editor,'关闭');
+    await click(access,'关闭 MCP 权限');
+    await ui.closeResource();
     assert.deepEqual(read('SELECT id,scope FROM agent_grants'),before);
   }
   await restoreWritePolicy();
@@ -697,8 +699,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   console.log('PASS 限时授权到期后重新确认，默认允许仅改变本连接策略，全局仍为每次确认');
 
   // 恢复逐次确认后保留一个已批准、未执行的更新，再在连接编辑器切换数据库文件。
-  await click(page,'编辑连接 DemoA');
-  await click(editor,'MCP 权限');
+  await ui.sidebar('DemoA');
+  await ui.editGrant('DemoA','WriteTest');
   await writeTab();
   await access.locator('fieldset:enabled').waitFor();
   await writeMode.locator('option[value="allow"]:checked').waitFor({state:'attached',timeout:8000});
@@ -737,17 +739,18 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   assert(!read('SELECT id FROM agent_write_requests').some(([id])=>id===restricted.requestId));
   unchanged();
   console.log('PASS 代入精确配置仅修改草稿，取消保留原策略，限制为结构后清单不变且拒绝写入');
-  await click(access,'返回');
-  await click(editor,'关闭');
-  await click(page,'编辑连接 DemoA');
-  await click(editor,'MCP 权限');
+  await click(access,'关闭 MCP 权限');
+  await ui.closeResource();
+  await ui.sidebar('DemoA');
+  await ui.editGrant('DemoA','WriteTest');
   await restoreWritePolicy();
   const oldTarget = await pending('old-target-only');
   await click(approval,'仅允许本次');
   await approval.waitFor({state:'detached'});
   await receipt('write_request_status',oldTarget,'approved');
   unchanged();
-  await click(page,'编辑连接 DemoA');
+  await click(page,'连接 DemoA · 更多操作');
+  await click(page.locator('.sidebar-menu:popover-open'),'编辑连接');
   const newPath = join(root,'DemoB.db');
   await editor.locator('#database-path').fill(newPath);
   await click(editor,'保存');
@@ -768,14 +771,15 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
   async function verifyConnectionConflict() {
     // 两个独立的 WebView 共用本轮临时工作区，旧预览不应覆盖另一窗口的新策略。
     const [[demoB]] = read("SELECT id FROM profiles WHERE name='DemoB'");
-    await click(page,'编辑连接 DemoB');
-    await click(editor,'MCP 权限');
+    await ui.sidebar('DemoB');
+    await ui.editGrant('DemoB','WriteTest');
     await click(access,releaseConcurrency ? '查看结构' : '查询数据');
     await click(access,'预览并应用');
     await focused(confirm,'取消');
     await runDesktop('policy-second',async second=>{
-      await click(second,'编辑连接 DemoB');
-      await click(second.locator('.profile-dialog'),'MCP 权限');
+      const otherUi=mcpUi(second,button);
+      await otherUi.sidebar('DemoB');
+      await otherUi.editGrant('DemoB','WriteTest');
       const otherAccess = second.locator('.agent-dialog');
       const otherConfirm = second.locator('.confirm-action');
       await click(otherAccess,'禁止访问');
@@ -783,8 +787,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
       await focused(otherConfirm,'取消');
       await click(otherConfirm,'确认应用');
       await otherAccess.locator('.connection-feedback .success').waitFor();
-      await click(otherAccess,'返回');
-      await click(second.locator('.profile-dialog'),'关闭');
+      await click(otherAccess,'关闭 MCP 权限');
+      await otherUi.closeResource();
     });
     const committed = savedModes();
     assert.equal(JSON.parse(committed.find(row=>row[0]===demoB)[2]).defaultAccess,'deny');
@@ -800,8 +804,8 @@ export async function verifyHttpWrite({page, button, read, root, workspace, runD
     await access.locator('[data-rule=deny][aria-pressed=true]').waitFor();
     assert.deepEqual(savedModes(),committed);
     unchanged();
-    await click(access,'返回');
-    await click(editor,'关闭');
+    await click(access,'关闭 MCP 权限');
+    await ui.closeResource();
     console.log('PASS 两个桌面窗口并发编辑同一连接，旧预览提交受阻，取消重读保留草稿，明确放弃后显示新策略');
   }
 }

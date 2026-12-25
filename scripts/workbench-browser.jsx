@@ -324,8 +324,8 @@ async function checkProfiles() {
   assert(control('密码').value === 'new-secret', '修改 Redis 逻辑库清空了本次输入的密码');
   setInput(control('主机'), 'new-host'); await tick();
   assert(!control('密码').value, '修改 Redis 主机仍沿用旧凭据');
-  root.render(<ProfileDialog key="edit" adapters={adapters} profile={{ id:'mysql', name:'server', network:request.target, path:'', readOnly:false }} openAgent={()=>{}} />);
-  const edit = await until(() => document.querySelector('.open-agent')?.closest('dialog'), '编辑页未加载');
+  root.render(<ProfileDialog key="edit" adapters={adapters} profile={{ id:'mysql', name:'server', network:request.target, path:'', readOnly:false }} />);
+  const edit = await until(() => document.querySelector('#connection-name')?.value==='server' && document.querySelector('.profile-dialog'), '编辑页未加载');
   edit.querySelector('form').style.maxHeight = '360px';
   const body = edit.querySelector('.dialog-fields');
   const user = [...edit.querySelectorAll('label')].find(el => el.textContent.startsWith('用户名')).control;

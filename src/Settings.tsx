@@ -1,16 +1,19 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, Bot, CodeXml, Database, Info, Monitor, PanelsTopLeft, RotateCcw, Search, ShieldCheck, X } from 'lucide-react';
 import { getVersion } from '@tauri-apps/api/app';
 import { api, desktop, windowsDesktop, type Preferences, type StartupStatus } from './api';
 import { defaults, type usePreferences } from './preferences';
 import { confirmAction } from './confirmAction';
+import { type AgentDraft } from './AgentSettings';
+import { McpSettings, type McpControl, type McpProps } from './McpWorkspace';
 import { SearchInput } from './SearchInput';
+import { isImeKey } from './ime';
 
 
 const pages = {
   general: ['常规', PanelsTopLeft], appearance: ['外观', Monitor], connections: ['连接', Database],
-  editor: ['编辑器与结果', CodeXml], agent: ['MCP 管理', Bot], privacy: ['隐私与存储', ShieldCheck], about: ['关于', Info],
+  editor: ['编辑器与结果', CodeXml], agent: ['MCP', Bot], privacy: ['隐私与存储', ShieldCheck], about: ['关于', Info],
 } as const;
 export type SettingsPage = keyof typeof pages;
 type Key = Exclude<keyof Preferences, 'recent' | 'labels' | 'grantTemplates'> | 'autoStart';
@@ -159,9 +162,9 @@ function HistoryEntry({ revision }: { revision: number }) {
   </div>;
 }
 
-export function Settings({ initial, logo, model, close, historyRevision, openMcp }: {
+export function Settings({ initial, logo, model, close, historyRevision, mcp }: {
   initial: SettingsPage; logo: string; model: Model; close: () => void; historyRevision: number;
-  openMcp: () => void;
+  mcp: McpProps;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [page, setPage] = useState(initial);
@@ -173,8 +176,25 @@ export function Settings({ initial, logo, model, close, historyRevision, openMcp
   const registered = Boolean(startup.status?.registered);
   const startupDisabled = Boolean(startup.pending || !startup.status);
   const systemDisabled = registered && !startup.status?.enabled;
-  function dismiss() {
-    if (starting) return;
+  const [draft,setDraft] = useState<AgentDraft>({});
+  const active = useRef<McpControl|null>(null);
+  const changes = [draft.port !== undefined && '端口', draft.terms !== undefined && '敏感词'].filter(Boolean);
+  const unsaved = changes.length ? 'MCP 设置未保存：' + changes.join('、') : '';
+  // 离开 MCP 时卸载含密钥的界面，只保留设置草稿。
+  useLayoutEffect(() => {
+    mcp.exit.current = {
+      reason: unsaved, get busy() { return starting || !!active.current?.busy; },
+      navigate(next) {
+        if (active.current) return active.current.navigate(next);
+        mcp.location.current = next;
+        setPage('agent'); setText(''); setModified(false);
+      },
+    };
+    return () => { mcp.exit.current = null; };
+  });
+  async function dismiss() {
+    if (starting || active.current?.busy) return;
+    if (unsaved && !await confirmAction('放弃 MCP 草稿',unsaved,'放弃草稿')) return;
     dialog.current?.close();
     close();
   }
@@ -218,7 +238,7 @@ export function Settings({ initial, logo, model, close, historyRevision, openMcp
     const id = 'pref-' + key;
     return <Fragment key={key}>
       {!filtered && caption && (!index || group(visible[index-1]) !== caption) && <h3>{caption}</h3>}
-      <div className="preference">
+      <div className="preference" data-changed={changed(entry) || undefined}>
         <label htmlFor={id}>{filtered && <span className="preference-category">{pages[category][0]}</span>}{title}
           {hint && <small id={id+'-hint'}>{hint}</small>}
         </label>
@@ -252,19 +272,34 @@ export function Settings({ initial, logo, model, close, historyRevision, openMcp
   useEffect(() => { dialog.current?.querySelector('article')?.scrollTo(0,0); }, [search, modified]);
   return <dialog className="settings" aria-labelledby="settings-heading" ref={dialog} onCancel={e => { e.preventDefault(); if (e.target === e.currentTarget) void dismiss(); }}>
     <header className="dialog-header"><h2 id="settings-heading">设置</h2>
-      <label className="filter-box"><Search size={15}/><SearchInput autoFocus aria-label="搜索设置" placeholder="搜索设置" value={text} onValueChange={setText}/></label>
-      <label className="check"><input type="checkbox" checked={modified} onChange={e => setModified(e.target.checked)}/>仅已修改<span className="changed-count" aria-hidden="true">{changedCount}</span></label>
+      <label className="filter-box"><Search size={15}/><SearchInput autoFocus aria-label="搜索设置" placeholder="搜索设置" value={text}
+        onKeyDown={event => {
+          if (event.key !== 'ArrowDown') return;
+          event.preventDefault();
+          const selector = filtered ? 'article :is(input,select,button):enabled' : 'nav [aria-current]';
+          dialog.current?.querySelector<HTMLElement>(selector)?.focus();
+        }} onValueChange={value=>{if (!active.current?.busy) setText(value);}}/></label>
+      <label className="check"><input type="checkbox" checked={modified} onChange={e => {if (!active.current?.busy) setModified(e.target.checked);}}/>仅已修改<span className="changed-count" aria-hidden="true">{changedCount}</span></label>
       <button className="icon" aria-label="关闭设置" disabled={starting} onClick={dismiss}><X size={16}/></button>
     </header>
     <div className="settings-layout">
-      <nav aria-label="设置分类">{(Object.keys(pages) as SettingsPage[]).map(key => {
+      <nav aria-label="设置分类" onKeyDown={event => {
+        if (isImeKey(event.nativeEvent) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        const buttons = [...event.currentTarget.querySelectorAll('button')];
+        const index = buttons.indexOf(event.target as HTMLButtonElement);
+        const next = {ArrowDown:index+1, ArrowUp:index-1, Home:0, End:buttons.length-1}[event.key];
+        if (index < 0 || next === undefined) return;
+        event.preventDefault();
+        if (next < 0) dialog.current?.querySelector<HTMLInputElement>('header input[type=search]')?.focus();
+        else buttons[next]?.focus();
+      }}>{(Object.keys(pages) as SettingsPage[]).map(key => {
         const [label, Icon] = pages[key];
-        return <button key={key} aria-current={page === key && !search && !modified ? 'page' : undefined} onClick={() => {if (key === 'agent' && desktop) {openMcp();return;} setPage(key);setText('');setModified(false);}}><Icon size={16}/>{label}</button>;
+        return <button key={key} aria-current={page === key && !search && !modified ? 'page' : undefined} onClick={() => {if(active.current?.busy) return; setPage(key);setText('');setModified(false);}}><Icon size={16}/>{label}{key==='agent' && mcp.pending>0 && <b aria-label="待审批">{mcp.pending}</b>}</button>;
       })}</nav>
       <article key={page}>
         <h2>{search ? '搜索结果' : modified ? '已修改的设置' : pages[page][0]}</h2>
         <fieldset>{visible.map(row)}</fieldset>
-        {agent && (desktop ? <button className="bordered" onClick={openMcp}>MCP 管理 <ArrowUpRight size={14}/></button> : <p>请在桌面应用中设置本机 MCP。</p>)}
+        {agent && (desktop ? filtered ? <button className="bordered" onClick={()=>{setPage('agent');clearFilters();}}>MCP 权限与接入 <ArrowUpRight size={14}/></button> : <McpSettings {...mcp} exit={active} draft={draft} unsaved={unsaved} edit={value=>setDraft(old=>({...old,...value}))}/> : <p>请在桌面应用中设置本机 MCP。</p>)}
         {privacy && <HistoryEntry revision={historyRevision}/>}
         {about && <><div className="preference"><img width={62} height={62} src={logo} alt=""/><div>DBSpoke {version}<small>MITNC-1.0 · 保留品牌和商标权</small></div></div><Diagnostics version={version} model={model}/></>}
         {!visible.length && !agent && !privacy && !about && <div className="settings-empty"><span role="status">{modified ? '没有符合条件的已修改设置' : '没有找到相关设置'}</span><button onClick={clearFilters}>清除筛选</button></div>}
@@ -274,7 +309,8 @@ export function Settings({ initial, logo, model, close, historyRevision, openMcp
     {startup.failure && <div className="settings-error" role="alert"><span>{startup.failure.message}</span>
       <button onClick={() => void startup.sync(startup.failure?.target)}>{startup.failure.target === undefined ? '重试读取启动项' : '重试更改启动项'}</button>
     </div>}
+    {(!agent || filtered) && unsaved && <div className="settings-error" role="status">{unsaved}<button onClick={()=>{setPage('agent');clearFilters();}}>查看草稿</button></div>}
     <SettingsFeedback model={model}/>
-    <footer className="dialog-footer"><span role="status">{model.error ? '更改尚未保存' : !desktop ? '预览模式' : !model.ready ? '正在读取…' : model.saving || starting ? '正在保存…' : agent || startup.failure ? '' : '已保存'}</span><span className="spacer"/><button className="primary" disabled={starting} onClick={dismiss}>完成</button></footer>
+    <footer className="dialog-footer"><span role="status">{model.error ? '更改尚未保存' : !desktop ? '预览模式' : !model.ready ? '正在读取…' : model.saving || starting ? '正在保存…' : agent || startup.failure || unsaved ? '' : '已保存'}</span><span className="spacer"/><button className="primary" disabled={starting} onClick={dismiss}>完成</button></footer>
   </dialog>;
 }

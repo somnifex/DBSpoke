@@ -40,8 +40,6 @@ pub struct Grant {
     #[serde(skip)]
     permit: String,
     #[serde(skip)]
-    desktop_session: String,
-    #[serde(skip)]
     dynamic: Option<binding::Dynamic>,
     pub id: String,
     pub client: String,
@@ -156,7 +154,6 @@ impl Grant {
             name,
             connection,
             permit: String::new(),
-            desktop_session: String::new(),
             dynamic: None,
             objects: fields.objects,
             by_name: fields.by_name,

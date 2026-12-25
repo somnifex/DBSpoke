@@ -23,8 +23,8 @@ use std::{
 };
 
 use dbspoke_core::agent::policy::{
-    ClientAction, ClientInfo, ConnectionRule, DesktopKey, GroupSelection, Impact, MemberChange,
-    PairOptions, Policy, PolicySnapshot, ScopePolicySnapshot, ScopePolicyUpdate,
+    ClientAction, ClientInfo, DesktopKey, GroupSelection, Impact, MemberChange, PairOptions,
+    Policy, PolicySnapshot, ScopePolicySnapshot, ScopePolicyUpdate,
 };
 use dbspoke_core::agent::{
     AgentAuditEntry, AuditFilter, GrantStatus, ObjectGrant,
@@ -231,26 +231,15 @@ fn change_agent_policy(
 }
 
 #[tauri::command]
-fn change_connection_rule(
-    state: State<AppState>,
-    connection: String,
-    target: String,
-    rule: ConnectionRule,
-    apply: bool,
-) -> Result<Vec<Impact>, String> {
-    state
-        .store
-        .change_connection_rule(&connection, &target, &rule, apply)
-        .map_err(message)
-}
-
-#[tauri::command]
 fn agent_scope_policy(
     state: State<AppState>,
     client: String,
     scope_type: String,
     scope_id: String,
 ) -> Result<ScopePolicySnapshot, String> {
+    if scope_type != "connection" {
+        return Err("精确授权仅适用于单个连接".into());
+    }
     state
         .store
         .agent_scope_policy(&client, &scope_type, &scope_id)
@@ -265,6 +254,9 @@ fn change_agent_scope_policy(
     scope_id: String,
     update: ScopePolicyUpdate,
 ) -> Result<i64, String> {
+    if scope_type != "connection" {
+        return Err("精确授权仅适用于单个连接".into());
+    }
     state
         .store
         .change_agent_scope_policy(&client, &scope_type, &scope_id, &update)
@@ -2674,7 +2666,6 @@ fn main() {
             desktop::desktop_status,
             agent_policy,
             change_agent_policy,
-            change_connection_rule,
             agent_scope_policy,
             change_agent_scope_policy,
             change_group_members,

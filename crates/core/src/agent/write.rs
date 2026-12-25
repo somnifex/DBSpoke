@@ -200,7 +200,6 @@ pub(super) fn validate_pairing(
 
 struct Context {
     permit: String,
-    desktop_session: String,
     generation: i64,
     policy_revision: i64,
     target: String,
@@ -386,7 +385,6 @@ impl Session {
             .clone();
         Ok(Context {
             permit: grant.permit.clone(),
-            desktop_session: grant.desktop_session.clone(),
             generation: authorized.generation,
             policy_revision: snapshot.revision,
             target,
@@ -582,17 +580,11 @@ impl Session {
         }
         let profile = crate::store::get_profile(&guard, &request.connection)?;
         file.verify_identity(Path::new(&profile.path))?;
-        // 工作区写锁不能冻结自然到期的许可，也不能阻止窗口断开。最后一次检查失败会回滚业务事务。
+        // 工作区写锁不能冻结自然到期的许可。最后一次检查失败会回滚业务事务。
         let final_check = self.write_context(request, &transaction, file, &guard)?;
         if final_check.permit != context.permit
             || final_check.target != context.target
             || final_check.scope_hash != context.scope_hash
-            || (!context.desktop_session.is_empty()
-                && !super::desktop::valid_session(
-                    &guard,
-                    &request.connection,
-                    &context.desktop_session,
-                )?)
         {
             return Err(denied());
         }
@@ -970,9 +962,7 @@ impl Store {
             let updated = Store::authorized_for_client(&tx, &row.client, Some(&row.connection))?
                 .grants
                 .into_iter()
-                .find(|g| {
-                    g.connection == row.connection && g.desktop_session == current.desktop_session
-                })
+                .find(|g| g.connection == row.connection)
                 .ok_or_else(denied)?;
             tx.execute("UPDATE agent_write_requests SET generation=?,policy_revision=?,permit=?,state='approved' WHERE id=? AND state='pending'", params![generation,policy_revision,updated.permit,id])?;
             tx.execute("INSERT INTO agent_changes(client,connection,operation) VALUES(?,?,'设置此 Key 此连接默认允许 Agent 写入')", params![row.client,row.connection])?;
@@ -1596,19 +1586,13 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn disconnect_during_sqlite_update_rolls_back_and_retires_original_queue() {
-        use crate::agent::{decision::Rule, desktop};
+    async fn desktop_disconnect_does_not_change_explicit_write_approval() {
+        use crate::agent::desktop;
         let (_dir, store, session, profile) =
             fixture(WritePolicy::Confirm, WritePolicy::Confirm).await;
-        let rule:Rule=serde_json::from_value(serde_json::json!({"kind":"global","id":"","operate":{"mode":"connected","connections":[],"groups":[]},"deny":false,"byName":false,"futureFields":false})).unwrap();
-        store
-            .change_agent_rule(rule, store.agent_policy().unwrap().state_revision, true)
-            .unwrap();
         let open = || desktop::Session::open(&store, &profile.id, profile.revision().unwrap());
         let mut original = open().await.unwrap().unwrap();
         let mut lease = Some(original.activate(&store, "original").unwrap());
-        let mut other = open().await.unwrap().unwrap();
-        let _other_lease = other.activate(&store, "other").unwrap();
         let request = update(&profile, &Uuid::new_v4().to_string(), "new");
         assert_eq!(session.write_records(&request).unwrap().state, "pending");
         let pending = &store.pending_agent_writes().unwrap()[0];
@@ -1628,7 +1612,7 @@ mod tests {
         let file = CheckedFile::open(Path::new(&profile.path)).unwrap();
         let context = session.write_context(&request, &db, &file, &ws).unwrap();
         assert_eq!(ws.execute("UPDATE agent_write_requests SET state='executing',payload=NULL WHERE id=? AND state='approved'",[&request.request_id]).unwrap(),1);
-        // SQLite 已实际更新行、尚未 COMMIT 时，窗口释放原生撤销句柄。另一窗口仍在线。
+        // SQLite 已实际更新行、尚未 COMMIT 时，窗口释放原生撤销句柄。授权独立于在线视图。
         let observed = Arc::new(AtomicBool::new(false));
         let hit = observed.clone();
         db.update_hook(Some(
@@ -1643,24 +1627,24 @@ mod tests {
         assert!(
             session
                 .execute_sqlite_write(&request, &mut db, &file, &context)
-                .is_err()
+                .is_ok()
         );
         assert!(observed.load(Ordering::SeqCst));
         assert_eq!(
             db.query_row("SELECT name FROM items WHERE id=1", [], |r| r
                 .get::<_, String>(0))
                 .unwrap(),
-            "old"
+            "new"
         );
         assert!(session.read_permit(&profile.id).is_ok());
-        assert_eq!(store.pending_agent_write_count().unwrap(), 0);
-        assert!(store.pending_agent_writes().unwrap().is_empty());
+        assert_eq!(store.pending_agent_write_count().unwrap(), 1);
+        assert_eq!(store.pending_agent_writes().unwrap().len(), 1);
         assert_eq!(
             session
                 .write_request_status(&queued.request_id, false)
                 .unwrap()
                 .state,
-            "invalidated"
+            "pending"
         );
     }
 
